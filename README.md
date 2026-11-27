@@ -2,6 +2,20 @@
 
 Self-hosted notes, tasks, projects and a shared clipboard for a small household or team. The interface is in Romanian.
 
+![Detective board](docs/board.jpg)
+
+| Today | Projects with tag filters |
+|---|---|
+| ![Today](docs/today.jpg) | ![Projects](docs/projects.jpg) |
+
+**Codex on the board**: pick a chip or type a request, watch what it reads, undo in one click.
+
+![Codex](docs/codex.jpg)
+
+**On the phone**
+
+![Mobile](docs/mobile.jpg)
+
 - **Notes and tasks** with two-way Google Calendar sync
 - **Projects** with tags and AND/OR filters
 - **Detective boards**: cork wall with notes, photos and links, colored strings with a legend

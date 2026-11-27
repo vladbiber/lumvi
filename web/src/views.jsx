@@ -332,7 +332,7 @@ export function Projects({ open, focus, setFocus }) {
         {tags.length > 1 && <button className="chip ghost" onClick={() => setAny(!any)} title="Cum se combină etichetele">{any ? 'oricare' : 'toate'}</button>}
         {tags.length > 0 && <button className="chip ghost" onClick={() => setTags([])}><Icon n="x" size={14} />Fără filtre</button>}
       </div>
-      {tags.length > 0 && <p className="muted small">{list.length} proiecte {tags.length > 1 ? (any ? 'cu oricare dintre' : 'cu toate') + ' etichetele' : 'cu eticheta'} {tags.map((t) => '#' + t).join(any ? ' sau ' : ' + ')}</p>}
+      {tags.length > 0 && <p className="muted small">{list.length} {list.length === 1 ? 'proiect' : 'proiecte'} {tags.length > 1 ? (any ? 'cu oricare dintre' : 'cu toate') + ' etichetele' : 'cu eticheta'} {tags.map((t) => '#' + t).join(any ? ' sau ' : ' + ')}</p>}
       {list.length ? <div className="proj-grid">{list.map((p) => (
         <button key={p.id} className="proj" onClick={() => setFocus(p.id)}>
           <div className="proj-top"><h4>{p.title}</h4><span className={'status s-' + p.status}>{STATUS[p.status]}</span></div>
