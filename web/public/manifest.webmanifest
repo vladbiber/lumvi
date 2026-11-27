@@ -1,0 +1,1 @@
+{ "name": "Lumvi", "short_name": "Lumvi", "start_url": "./", "display": "standalone", "background_color": "#121116", "theme_color": "#6b5cf6", "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }] }

@@ -1,0 +1,15 @@
+#!/bin/sh
+# Lumvi on Linux: local static server on :8791 (secure loopback origin, needed for Google OAuth + clipboard) + Chrome app window.
+WEB="$HOME/.local/share/lumvi/web"
+if ! curl -s -m1 -o /dev/null http://127.0.0.1:8791/index.html; then
+  setsid python3 -m http.server 8791 --bind 127.0.0.1 -d "$WEB" >/dev/null 2>&1 &
+  sleep 0.4
+fi
+PROFILE="$HOME/.var/app/com.google.Chrome/lumvi-profile"
+if command -v flatpak >/dev/null && flatpak info com.google.Chrome >/dev/null 2>&1; then
+  exec flatpak run com.google.Chrome --app=http://localhost:8791/ --user-data-dir="$PROFILE" --class=Lumvi
+fi
+for b in google-chrome-stable google-chrome chromium chromium-browser; do
+  command -v $b >/dev/null && exec $b --app=http://localhost:8791/ --user-data-dir="$HOME/.local/share/lumvi/chrome" --class=Lumvi
+done
+exec xdg-open http://localhost:8791/

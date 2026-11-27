@@ -1,0 +1,11 @@
+android/app/build
+android/build
+android/.gradle
+android/local.properties
+*.apk
+data
+node_modules
+web/dist
+tools/projects.json
+.env.local
+web/.env.local

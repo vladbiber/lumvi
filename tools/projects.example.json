@@ -1,0 +1,11 @@
+{
+  "repos": {
+    "code/myapp": ["My App", "Aplicație web", "Short description shown in Lumvi."]
+  },
+  "extra": [
+    ["example.com", "Site / Client", "A project without a git repo.", "activ"]
+  ],
+  "tags": {
+    "AI": ["code/myapp"]
+  }
+}
