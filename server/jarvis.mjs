@@ -9,6 +9,9 @@ const OWNER = process.env.JARVIS_OWNER || '';
 const OLLAMA = process.env.OLLAMA_URL || 'http://127.0.0.1:11434';
 const CODEX = process.env.CODEX_BIN || path.join(os.homedir(), '.local/codex/bin/codex');
 const FLUSH_MS = 3 * 60 * 1000;
+const PIPER = process.env.PIPER_BIN || path.join(os.homedir(), 'piper/bin/piper');
+const VOICE = process.env.PIPER_VOICE || path.join(os.homedir(), 'piper/voices/ro_RO-mihai-medium.onnx');
+export const BRAINS = ['opus', 'sonnet', 'haiku', 'codex'];
 let db, upsert, dataDir, cfgFile, key, wa;
 let cfg = { runner: 'laptop', model: 'qwen3:4b-instruct', chats: {} };
 const seen = new Map();          // jid -> name; metadata only, never message text
@@ -25,6 +28,8 @@ export function init(ctx) {
 CREATE TABLE IF NOT EXISTS jarvis_jobs(id TEXT PRIMARY KEY, kind TEXT, runner TEXT, status TEXT, prompt TEXT, meta TEXT, session TEXT, result TEXT, log TEXT, created INTEGER, updated INTEGER);
 CREATE TABLE IF NOT EXISTS jarvis_alerts(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, created INTEGER, acked INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS jarvis_kv(k TEXT PRIMARY KEY, v TEXT);`);
+  try { db.exec('ALTER TABLE jarvis_jobs ADD COLUMN conv TEXT'); } catch {}
+  migrateConvs();
   cfgFile = path.join(dataDir, 'jarvis.json');
   try { cfg = { ...cfg, ...JSON.parse(fs.readFileSync(cfgFile, 'utf8')) }; } catch {}
   const kf = path.join(dataDir, 'jarvis-runner.key');
@@ -42,10 +47,33 @@ const wake = (kind) => { for (const w of [...waiters]) if (w.kind === kind) { wa
 const wait = (kind, ms) => new Promise((resolve) => { const w = { kind, resolve }; waiters.add(w); setTimeout(() => { waiters.delete(w); resolve(); }, ms); });
 const row = (j) => j && { ...j, meta: JSON.parse(j.meta || '{}'), result: JSON.parse(j.result || 'null'), log: JSON.parse(j.log || '[]') };
 
+// group pre-conversation chat jobs by the session chain they resumed
+function migrateConvs() {
+  const owner = new Map();
+  for (const j of db.prepare("SELECT id, session, result FROM jarvis_jobs WHERE kind='chat' AND conv IS NULL ORDER BY created").all()) {
+    const conv = (j.session && owner.get(j.session)) || j.id, out = JSON.parse(j.result || 'null')?.session;
+    if (out) owner.set(out, conv);
+    db.prepare('UPDATE jarvis_jobs SET conv=? WHERE id=?').run(conv, j.id);
+  }
+  if (!kv('conv')) kv('conv', db.prepare("SELECT conv FROM jarvis_jobs WHERE kind='chat' ORDER BY created DESC LIMIT 1").get()?.conv || crypto.randomUUID());
+}
+
+const engine = (m) => (m === 'codex' ? 'codex' : 'claude');
+
+// resume the conversation's session when the same machine+engine runs it, else hand over a transcript
+export function chatContext(conv, model, runner) {
+  const prev = db.prepare('SELECT * FROM jarvis_jobs WHERE conv=? ORDER BY created DESC LIMIT 8').all(conv).map(row), last = prev[0];
+  if (!last) return { session: null, context: '' };
+  if (last.runner === runner && engine(last.meta.model) === engine(model) && last.session) return { session: last.session, context: '' };
+  const lines = prev.reverse().filter((j) => j.status === 'done').map((j) => `Vlad: ${j.prompt.slice(0, 1500)}\nJarvis: ${String(j.result?.text || '').slice(0, 1500)}`);
+  return { session: null, context: lines.length ? `Continuăm o conversație. Până acum:\n\n${lines.join('\n\n')}\n\nMesajul nou:\n` : '' };
+}
+
 export function addJob(kind, prompt, meta = {}, runner = cfg.runner) {
   const id = crypto.randomUUID(), now = Date.now();
-  const session = kind === 'chat' ? kv('session:' + runner) || null : null;
-  db.prepare('INSERT INTO jarvis_jobs VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id, kind, runner, 'queued', prompt, JSON.stringify(meta), session, null, '[]', now, now);
+  let session = null, conv = null;
+  if (kind === 'chat') { conv = kv('conv'); const c = chatContext(conv, meta.model, runner); session = c.session; if (c.context) meta = { ...meta, context: c.context }; }
+  db.prepare('INSERT INTO jarvis_jobs(id,kind,runner,status,prompt,meta,session,result,log,created,updated,conv) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(id, kind, runner, 'queued', prompt, JSON.stringify(meta), session, null, '[]', now, now, conv);
   wake('job:' + runner);
   return id;
 }
@@ -73,7 +101,6 @@ export function sitePrompt({ who, chat, text, sites }) {
 export const SITE_SCHEMA = { type: 'object', additionalProperties: false, required: ['reply', 'summary', 'done'], properties: { reply: { type: 'string' }, summary: { type: 'string' }, done: { type: 'boolean' } } };
 
 async function finishJob(j, res) {
-  if (j.kind === 'chat' && res.session) kv('session:' + j.runner, res.session);
   if (j.kind !== 'site') return;
   const out = res.structured || {};
   const m = j.meta;
@@ -163,12 +190,25 @@ function codexJSON(prompt, schema) {
 }
 
 // ---- HTTP ----
+const hasTts = () => fs.existsSync(PIPER) && fs.existsSync(VOICE);
+function tts(text) {
+  return new Promise((resolve, reject) => {
+    const out = path.join(os.tmpdir(), `jarvis-tts-${crypto.randomUUID()}.wav`);
+    const ch = spawn(PIPER, ['-m', VOICE, '-f', out], { stdio: ['pipe', 'ignore', 'ignore'] });
+    ch.on('error', reject);
+    ch.on('close', (code) => { try { resolve(fs.readFileSync(out)); } catch { reject(new Error('piper ' + code)); } fs.rm(out, { force: true }, () => {}); });
+    ch.stdin.end(text);
+  });
+}
+
 function state() {
-  const jobs = db.prepare('SELECT * FROM jarvis_jobs ORDER BY created DESC LIMIT 60').all().map(row).reverse();
+  const conv = kv('conv');
+  const jobs = db.prepare("SELECT * FROM jarvis_jobs WHERE conv=? OR kind!='chat' OR status IN ('queued','running') ORDER BY created DESC LIMIT 60").all(conv).map(row).reverse();
   const chats = { ...Object.fromEntries([...seen].map(([jid, name]) => [jid, { name, on: false }])), ...cfg.chats };
   return {
     runner: cfg.runner, runners: Object.fromEntries(Object.entries(runners).map(([k, t]) => [k, Date.now() - t < 60000])),
     chats, wa: wa?.status() || { state: process.env.JARVIS_WA === '1' ? 'pornește' : 'oprit' },
+    conv, brain: cfg.brain || 'opus', tts: hasTts(),
     jobs, alerts: db.prepare('SELECT * FROM jarvis_alerts WHERE acked=0 ORDER BY id').all(), queued: queue.length,
   };
 }
@@ -188,7 +228,8 @@ export async function route(req, res, url, me, { json, send }) {
       runners[name] = Date.now();
       if (!j) return send(res, 200, { job: null });
       db.prepare("UPDATE jarvis_jobs SET status='running', updated=? WHERE id=?").run(Date.now(), j.id);
-      return send(res, 200, { job: { id: j.id, kind: j.kind, prompt: j.prompt, session: j.session, system: SYSTEM, schema: j.kind === 'site' ? SITE_SCHEMA : null } });
+      const meta = JSON.parse(j.meta || '{}');
+      return send(res, 200, { job: { id: j.id, kind: j.kind, prompt: (meta.context || '') + j.prompt, model: meta.model || null, session: j.session, system: SYSTEM, schema: j.kind === 'site' ? SITE_SCHEMA : null } });
     }
     if (p === '/runner/alert' && req.method === 'POST') { alert((await json(req)).text || 'Jarvis te caută'); return send(res, 200, { ok: true }); }
     const m = p.match(/^\/runner\/([\w-]+)$/);
@@ -221,14 +262,25 @@ export async function route(req, res, url, me, { json, send }) {
     const { text, runner, voice } = await json(req);
     if (typeof text !== 'string' || !text.trim()) return send(res, 400, { error: 'Scrie ceva' });
     const r = runner === 'server' || runner === 'laptop' ? runner : cfg.runner;
-    addJob('chat', text.slice(0, 20000), { voice: !!voice }, r);
+    addJob('chat', text.slice(0, 20000), { voice: !!voice, model: cfg.brain || 'opus' }, r);
     wake('ui');
     return send(res, 200, state());
   }
-  if (p === '/new' && req.method === 'POST') { db.prepare("DELETE FROM jarvis_kv WHERE k LIKE 'session:%'").run(); return send(res, 200, { ok: true }); }
+  if (p === '/new' && req.method === 'POST') { kv('conv', crypto.randomUUID()); wake('ui'); return send(res, 200, state()); }
+  if (p === '/convs') return send(res, 200, db.prepare("SELECT conv, MAX(created) updated, COUNT(*) n, (SELECT prompt FROM jarvis_jobs f WHERE f.conv=j.conv ORDER BY created LIMIT 1) title FROM jarvis_jobs j WHERE kind='chat' AND conv IS NOT NULL GROUP BY conv ORDER BY updated DESC LIMIT 300").all().map((c) => ({ ...c, title: c.title.slice(0, 140) })));
+  const cm = p.match(/^\/convs\/([\w-]+)$/);
+  if (cm && req.method === 'GET') return send(res, 200, db.prepare('SELECT * FROM jarvis_jobs WHERE conv=? ORDER BY created').all(cm[1]).map(row));
+  if (cm && req.method === 'POST') { kv('conv', cm[1]); wake('ui'); return send(res, 200, state()); }
+  if (p === '/tts' && req.method === 'POST') {
+    const t = String((await json(req)).text || '').slice(0, 1500).trim();
+    if (!t || !hasTts()) return send(res, 404, { error: 'Vocea Piper lipsește pe server' });
+    try { const wav = await tts(t); res.writeHead(200, { 'content-type': 'audio/wav', 'cache-control': 'no-store' }); return res.end(wav); }
+    catch (e) { return send(res, 500, { error: e.message }); }
+  }
   if (p === '/config' && req.method === 'POST') {
     const b = await json(req);
     if (b.runner === 'server' || b.runner === 'laptop') cfg.runner = b.runner;
+    if (BRAINS.includes(b.brain)) cfg.brain = b.brain;
     if (b.chat && typeof b.chat.jid === 'string') {
       const { jid, on, trusted, sites, name } = b.chat;
       cfg.chats[jid] = { name: String(name || seen.get(jid) || jid).slice(0, 80), on: !!on, trusted: !!trusted, sites: Array.isArray(sites) ? sites.map(String).filter(Boolean).slice(0, 20) : [] };

@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { text } from './wa.mjs';
-import { describe } from '../tools/jarvis-runner.mjs';
+import { describe, codexEvent } from '../tools/jarvis-runner.mjs';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-'));
 const root = path.dirname(import.meta.dirname);
@@ -29,6 +29,11 @@ test('wa text + runner describe', () => {
   assert.equal(text({ message: { ephemeralMessage: { message: { conversation: 'x' } } } }), 'x');
   assert.equal(text({}), '');
   assert.equal(describe({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Read', input: { file_path: '/a' } }] } }), 'Read: /a');
+  const r = {};
+  codexEvent({ type: 'thread.started', thread_id: 't1' }, r);
+  assert.equal(codexEvent({ type: 'item.completed', item: { type: 'command_execution', command: 'ls' } }, r), 'Bash: ls');
+  codexEvent({ type: 'item.completed', item: { type: 'agent_message', text: 'gata' } }, r);
+  assert.deepEqual(r, { session: 't1', text: 'gata' });
 });
 
 test('WhatsApp: only allowed chats, triage, codex -> task + site job + reply', async () => {
@@ -74,6 +79,20 @@ test('HTTP: chat job through runner, session kept, alerts', async () => {
       await call('/chat', vlad, { text: 'iar', runner: 'laptop' });
       for (let i = 0; i < 60; i++) { st = (await call('/state', vlad)).body; if (st.jobs[1]?.status === 'done') break; await new Promise((x) => setTimeout(x, 200)); }
       assert.equal(st.jobs[1].session, 's1', 'a doua replică continuă sesiunea');
+      const first = st.conv;
+      st = (await call('/new', vlad, {})).body;
+      assert.notEqual(st.conv, first);
+      assert.equal(st.jobs.filter((j) => j.kind === 'chat').length, 0, 'conversație nouă = ecran gol');
+      await call('/config', vlad, { runner: 'server' });
+      await call('/convs/' + first, vlad, {});
+      await call('/chat', vlad, { text: 'pe server' });
+      const conv = (await call('/convs/' + first, vlad)).body;
+      assert.equal(conv.length, 3);
+      assert.equal(conv[2].session, null, 'alt calculator: sesiune nouă');
+      assert.match(conv[2].meta.context, /Vlad: salut\nJarvis: ok:salut/);
+      const list = (await call('/convs', vlad)).body;
+      assert.equal(list.length, 1);
+      assert.equal(list[0].title, 'salut');
     } finally { r.kill(); }
     await call('/alert', vlad, { text: 'sună-l' });
     const a = (await call('/alerts', vlad)).body;

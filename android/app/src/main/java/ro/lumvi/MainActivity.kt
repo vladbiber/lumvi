@@ -48,6 +48,8 @@ class MainActivity : Activity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
+            // Jarvis reads answers aloud after the job finishes, not on a tap
+            mediaPlaybackRequiresUserGesture = false
             // LAN fallback server is plain http while the page origin is https
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         }

@@ -202,4 +202,9 @@ export const codexStop = (id) => api('/api/codex/' + id, { method: 'DELETE' });
 
 export const jarvisGet = (p) => api('/api/jarvis' + p);
 export const jarvisPost = (p, body) => api('/api/jarvis' + p, { method: 'POST', body });
+export async function jarvisTts(text) {
+  const r = await fetch(S.server + '/api/jarvis/tts', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + S.tokens[S.profile.id] }, body: JSON.stringify({ text }) });
+  if (!r.ok) throw new Error('tts ' + r.status);
+  return r.blob();
+}
 export const authInfo = () => ({ server: S.server, token: S.profile && S.tokens[S.profile.id] });

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Orb } from './orb.jsx';
 import { canListen, listen, speak } from './voice.js';
-import { jarvisGet, jarvisPost, authInfo } from './store.js';
+import { jarvisGet, jarvisPost, jarvisTts, authInfo } from './store.js';
 import { Icon, Sheet } from './ui.jsx';
 
 const STYLES = [['sphere', 'Sferă'], ['hud', 'HUD'], ['blob', 'Undă']];
+const BRAINS = [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'], ['codex', 'Codex']];
 const STATUS = { idle: 'Te ascult când vrei', listening: 'Ascult…', speaking: 'Vorbesc', thinking: 'Lucrez' };
 const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch {} };
 
@@ -40,7 +41,7 @@ export function Jarvis({ toast }) {
     if (!j) return;
     spoken.current.add(j.id);
     setVoice('speaking');
-    stop.current = speak(j.result.text || '', () => setVoice(null));
+    stop.current = speak(j.result.text || '', () => setVoice(null), st.tts ? jarvisTts : null);
   }, [st]);
 
   if (!st) return <div className="view"><div className="jx"><Orb mode={mode} state="thinking" /><p className="jx-status">Mă conectez la Jarvis…</p></div></div>;
@@ -71,11 +72,12 @@ export function Jarvis({ toast }) {
         <header className="jx-top">
           <b className="jx-name">JARVIS</b>
           <div className="jx-pills" role="group" aria-label="Unde rulează">{[['laptop', 'Laptop'], ['server', 'Miniserver']].map(([k, l]) => <button key={k} className={st.runner === k ? 'on' : ''} onClick={() => act('/config', { runner: k })}><i className={'dot' + (st.runners[k] ? ' ok' : '')} />{l}</button>)}</div>
+          <select className="jx-sel" value={st.brain} onChange={(e) => act('/config', { brain: e.target.value })} aria-label="Model">{BRAINS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
           <span className="grow" />
           <div className="jx-pills" role="group" aria-label="Stil">{STYLES.map(([k, l]) => <button key={k} className={mode === k ? 'on' : ''} onClick={() => pick(k)}>{l}</button>)}</div>
-          <button className="jx-icon" onClick={() => setHist(true)} aria-label="Istoric"><Icon n="notes" size={18} /></button>
+          <button className="jx-icon" onClick={() => setHist(true)} aria-label="Conversații"><Icon n="notes" size={18} /></button>
           <button className="jx-icon" onClick={() => setWa(true)} aria-label="WhatsApp"><Icon n="users" size={18} /></button>
-          <button className="jx-icon" onClick={() => jarvisPost('/new', {}).then(() => toast('Conversație nouă'))} aria-label="Conversație nouă"><Icon n="plus" size={18} /></button>
+          <button className="jx-icon" onClick={() => act('/new', {}).then(() => toast('Conversație nouă'))} aria-label="Conversație nouă"><Icon n="plus" size={18} /></button>
         </header>
         {st.alerts.map((a) => <div key={a.id} className="j-alert"><Icon n="spark" /><span className="grow">{a.text}</span><button className="btn ghost" onClick={() => act(`/alerts/${a.id}/ack`, {})}>Am văzut</button></div>)}
         <div className="jx-stage" onClick={canListen() ? mic : undefined}>
@@ -97,13 +99,35 @@ export function Jarvis({ toast }) {
           <button className="jx-send" aria-label="Trimite" disabled={!text.trim()}><Icon n="check" /></button>
         </form>
       </div>
-      {hist && <Sheet open onClose={() => setHist(false)} title="Istoric"><div className="j-thread">{st.jobs.map((j) => <Job key={j.id} j={j} />)}</div></Sheet>}
+      {hist && <Convs cur={st.conv} onOpen={(c) => { act('/convs/' + c, {}); setHist(false); }} onClose={() => setHist(false)} />}
       {wa && <WhatsApp st={st} act={act} onClose={() => setWa(false)} />}
     </div>
   );
 }
 
 const Mic = () => <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><rect x="9" y="3" width="6" height="12" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>;
+
+const when = (t) => new Date(t).toLocaleString('ro', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+function Convs({ cur, onOpen, onClose }) {
+  const [list, setList] = useState(null), [sel, setSel] = useState(null), [jobs, setJobs] = useState(null);
+  useEffect(() => { jarvisGet('/convs').then(setList).catch(() => setList([])); }, []);
+  useEffect(() => { setJobs(null); if (sel) jarvisGet('/convs/' + sel).then(setJobs).catch(() => setJobs([])); }, [sel]);
+  return (
+    <Sheet open onClose={onClose} title={sel ? 'Conversație' : 'Conversații'}>
+      {sel ? <>
+        <div className="row jx-convbar"><button className="btn ghost" onClick={() => setSel(null)}>Înapoi</button><span className="grow" />
+          {sel === cur ? <span className="muted small">Asta e deschisă acum</span> : <button className="btn primary" onClick={() => onOpen(sel)}>Continuă conversația</button>}</div>
+        <div className="j-thread">{jobs ? jobs.map((j) => <Job key={j.id} j={j} />) : <p className="muted">Se încarcă…</p>}</div>
+      </> : <div className="jx-convs">
+        {!list && <p className="muted">Se încarcă…</p>}
+        {list?.length === 0 && <p className="muted">Nicio conversație încă.</p>}
+        {list?.map((c) => <button key={c.conv} className={'jx-conv' + (c.conv === cur ? ' on' : '')} onClick={() => setSel(c.conv)}>
+          <b>{c.title}</b><span className="muted small">{when(c.updated)} · {c.n} {c.n === 1 ? 'mesaj' : 'mesaje'}{c.conv === cur ? ' · deschisă' : ''}</span></button>)}
+      </div>}
+    </Sheet>
+  );
+}
 
 function Job({ j }) {
   const r = j.result;
@@ -112,6 +136,7 @@ function Job({ j }) {
     <>
       <div className={'j-msg ' + (j.kind === 'chat' ? 'me' : 'sys')}>{ask}</div>
       <div className="j-msg ai">
+        {j.meta.model && <span className="muted small">{BRAINS.find(([k]) => k === j.meta.model)?.[1]} · {j.runner === 'laptop' ? 'laptop' : 'miniserver'}<br /></span>}
         {j.status === 'queued' && <span className="muted">Așteaptă {j.runner === 'laptop' ? 'laptopul' : 'miniserverul'}…</span>}
         {j.status === 'running' && <span className="muted">{j.log.at(-1) || 'Lucrează…'}</span>}
         {j.status === 'done' && (r.structured ? <>{r.structured.summary}<br /><span className="muted small">Răspuns trimis: {r.structured.reply}</span></> : r.text)}

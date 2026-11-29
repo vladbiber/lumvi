@@ -7,6 +7,7 @@ const URL_ = (process.env.JARVIS_URL || '').replace(/\/$/, '');
 const KEY = process.env.JARVIS_KEY || '';
 const NAME = process.argv[2] || 'laptop';
 const CLAUDE = process.env.CLAUDE_BIN || 'claude';
+const CODEX = process.env.CODEX_BIN || 'codex';
 
 const api = (p, body) => fetch(`${URL_}/api/jarvis/runner${p}${p.includes('?') ? '&' : '?'}runner=${NAME}`, {
   method: body ? 'POST' : 'GET', headers: { 'x-jarvis-key': KEY, 'content-type': 'application/json' }, body: body && JSON.stringify(body),
@@ -20,32 +21,57 @@ export function describe(e) {
   return null;
 }
 
-function run(job) {
+// Codex exec --json events -> log line, final text, thread id, error
+export function codexEvent(e, r) {
+  if (e.type === 'thread.started') r.session = e.thread_id;
+  if (e.type === 'turn.failed' || e.type === 'error') r.error = e.error?.message || e.message || 'Codex a dat eroare';
+  const it = e.type === 'item.completed' && e.item;
+  if (!it) return null;
+  if (it.type === 'agent_message') { r.text = it.text; return it.text.trim().split('\n')[0].slice(0, 160); }
+  if (it.type === 'command_execution') return `Bash: ${String(it.command || '').slice(0, 100)}`;
+  if (it.type === 'file_change') return `Edit: ${(it.changes || []).map((c) => c.path).join(', ').slice(0, 100)}`;
+  return null;
+}
+
+function stream(bin, args, onEvent) {
   return new Promise((resolve) => {
-    const args = ['-p', job.prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--append-system-prompt', job.system];
-    if (job.session) args.push('--resume', job.session);
-    if (job.schema) args.push('--json-schema', JSON.stringify(job.schema));
-    const ch = spawn(CLAUDE, args, { cwd: os.homedir(), env: { ...process.env, JARVIS_URL: URL_, JARVIS_KEY: KEY }, stdio: ['ignore', 'pipe', 'pipe'] });
-    let buf = '', err = '', result = null, pending = [];
-    const tick = setInterval(() => { if (pending.length) api('/' + job.id, { log: pending.splice(0) }).catch(() => {}); }, 3000);
+    const ch = spawn(bin, args, { cwd: os.homedir(), env: { ...process.env, JARVIS_URL: URL_, JARVIS_KEY: KEY }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let buf = '', err = '';
+    const pending = [];
+    const tick = setInterval(() => { if (pending.length && stream.job) api('/' + stream.job, { log: pending.splice(0) }).catch(() => {}); }, 3000);
     ch.stdout.on('data', (d) => {
       buf += d; const lines = buf.split('\n'); buf = lines.pop();
       for (const l of lines) {
         let e; try { e = JSON.parse(l); } catch { continue; }
-        if (e.type === 'result') result = e;
-        const m = describe(e); if (m) pending.push(m);
+        const m = onEvent(e); if (m) pending.push(m);
       }
     });
     ch.stderr.on('data', (d) => { err = (err + d).slice(-1500); });
     ch.on('error', (e) => { err = e.message; });
-    ch.on('close', () => {
-      clearInterval(tick);
-      const done = result && !result.is_error
-        ? { text: result.result, structured: result.structured_output || null, session: result.session_id }
-        : { error: (result?.result || err || 'Claude Code s-a oprit').slice(0, 1500), session: result?.session_id };
-      resolve({ log: pending, done });
-    });
+    ch.on('close', () => { clearInterval(tick); resolve({ log: pending, err }); });
   });
+}
+
+async function run(job) {
+  stream.job = job.id;
+  if (job.model === 'codex') {
+    const prompt = job.session ? job.prompt : `${job.system}\n\n${job.prompt}`;
+    const flags = ['--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox'];
+    const r = {};
+    const { log, err } = await stream(CODEX, job.session ? ['exec', 'resume', ...flags, job.session, prompt] : ['exec', ...flags, prompt], (e) => codexEvent(e, r));
+    const done = r.text && !r.error ? { text: r.text, structured: null, session: r.session } : { error: (r.error || err || 'Codex s-a oprit').slice(0, 1500), session: r.session };
+    return { log, done };
+  }
+  const args = ['-p', job.prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--append-system-prompt', job.system];
+  if (job.model) args.push('--model', job.model);
+  if (job.session) args.push('--resume', job.session);
+  if (job.schema) args.push('--json-schema', JSON.stringify(job.schema));
+  let result = null;
+  const { log, err } = await stream(CLAUDE, args, (e) => { if (e.type === 'result') result = e; return describe(e); });
+  const done = result && !result.is_error
+    ? { text: result.result, structured: result.structured_output || null, session: result.session_id }
+    : { error: (result?.result || err || 'Claude Code s-a oprit').slice(0, 1500), session: result?.session_id };
+  return { log, done };
 }
 
 async function loop() {

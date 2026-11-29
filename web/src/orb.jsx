@@ -36,7 +36,7 @@ function sphere(c, w, h, t, s, lv, hue) {
 
 function hud(c, w, h, t, s, lv, hue) {
   hue -= 60;
-  const cx = w / 2, cy = h / 2, R = Math.min(w, h) * 0.36;
+  const cx = w / 2, cy = h / 2, R = Math.min(w, h) * 0.36 - 10;
   c.lineCap = 'round';
   const rings = [[1, 0.25, 2, 40], [0.86, -0.6, 6, 18], [0.72, 0.9, 1.5, 70], [0.58, -1.4, 3, 9], [0.44, 2, 1, 30]];
   rings.forEach(([k, sp, lw, seg], i) => {

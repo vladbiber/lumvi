@@ -22,8 +22,7 @@ export function listen(onText, onEnd) {
 
 const clean = (t) => t.replace(/```[\s\S]*?```/g, ' ').replace(/[*_#`>|]/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/https?:\/\/\S+/g, '').slice(0, 900);
 
-export function speak(text, onEnd) {
-  const t = clean(text);
+function device(t, onEnd) {
   if (A()?.speak) { window.__jarvisSpoke = onEnd; A().speak(t); return () => A().hush(); }
   if (!window.speechSynthesis) { onEnd(); return () => {}; }
   const u = new SpeechSynthesisUtterance(t);
@@ -32,4 +31,20 @@ export function speak(text, onEnd) {
   u.onend = u.onerror = () => onEnd();
   speechSynthesis.cancel(); speechSynthesis.speak(u);
   return () => speechSynthesis.cancel();
+}
+
+// server voice (Piper, Romanian) when given, device voice if it fails
+export function speak(text, onEnd, server) {
+  const t = clean(text);
+  let stop = null, off = false;
+  if (!server) return device(t, onEnd);
+  server(t).then((blob) => {
+    if (off) return;
+    const url = URL.createObjectURL(blob), a = new Audio(url);
+    const end = () => { URL.revokeObjectURL(url); onEnd(); };
+    a.onended = a.onerror = end;
+    stop = () => { a.pause(); end(); };
+    return a.play();
+  }).catch(() => { if (!off) stop = device(t, onEnd); });
+  return () => { off = true; stop ? stop() : onEnd(); };
 }
