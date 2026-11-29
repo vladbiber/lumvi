@@ -31,6 +31,9 @@ class MainActivity : Activity() {
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var rec: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
+    private var gen = 0
+    private var busyRetry = false
+    private var listening = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,7 +90,7 @@ class MainActivity : Activity() {
             }
         }
 
-        @JavascriptInterface fun listen() = runOnUiThread { startListen() }
+        @JavascriptInterface fun listen() = runOnUiThread { busyRetry = true; startListen() }
         @JavascriptInterface fun stopListen() = runOnUiThread { rec?.stopListening() }
         @JavascriptInterface fun speak(t: String) = runOnUiThread { say(t) }
         @JavascriptInterface fun hush() = runOnUiThread { tts?.stop() }
@@ -98,16 +101,35 @@ class MainActivity : Activity() {
     private fun startListen() {
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 3)
-            js("__jarvisListenEnd", "not-allowed"); return
+            return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) { js("__jarvisListenEnd", "recunoașterea vocală lipsește pe telefon"); return }
+        tts?.stop()
+        // callbacks from a destroyed recognizer must not end the new session
+        val me = ++gen
         rec?.destroy()
+        listening = true
         rec = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(object : RecognitionListener {
+                fun ok() = me == gen
                 fun text(b: Bundle?) = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                override fun onPartialResults(b: Bundle?) { text(b)?.let { js("__jarvisHeard", it, false) } }
-                override fun onResults(b: Bundle?) { text(b)?.let { js("__jarvisHeard", it, true) }; js("__jarvisListenEnd", "") }
-                override fun onError(e: Int) { js("__jarvisListenEnd", if (e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) "" else "cod $e") }
+                override fun onPartialResults(b: Bundle?) { if (ok()) text(b)?.let { js("__jarvisHeard", it, false) } }
+                override fun onResults(b: Bundle?) { if (!ok()) return; listening = false; text(b)?.let { js("__jarvisHeard", it, true) }; js("__jarvisListenEnd", "") }
+                override fun onError(e: Int) {
+                    if (!ok()) return
+                    if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && busyRetry) {
+                        busyRetry = false; rec?.cancel(); web.postDelayed({ if (me == gen) startListen() }, 300); return
+                    }
+                    listening = false
+                    val quiet = e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || e == SpeechRecognizer.ERROR_CLIENT
+                    js("__jarvisListenEnd", when {
+                        quiet -> ""
+                        e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "not-allowed"
+                        e == SpeechRecognizer.ERROR_NETWORK || e == SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "fără internet pentru recunoașterea vocală"
+                        e == SpeechRecognizer.ERROR_AUDIO -> "microfonul e ocupat"
+                        else -> "cod $e"
+                    })
+                }
                 override fun onReadyForSpeech(p: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(v: Float) {}
@@ -120,6 +142,17 @@ class MainActivity : Activity() {
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ro-RO")
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
         }
+    }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
+        if (code != 3) return super.onRequestPermissionsResult(code, perms, res)
+        if (res.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) startListen() else js("__jarvisListenEnd", "not-allowed")
+    }
+
+    // leaving the app ends listening cleanly instead of leaving the orb stuck on "Ascult"
+    override fun onPause() {
+        if (listening) { listening = false; gen++; rec?.cancel(); js("__jarvisListenEnd", "") }
+        super.onPause()
     }
 
     private fun say(t: String) {
@@ -137,7 +170,7 @@ class MainActivity : Activity() {
         }
     }
 
-    override fun onDestroy() { rec?.destroy(); tts?.shutdown(); super.onDestroy() }
+    override fun onDestroy() { gen++; rec?.destroy(); tts?.shutdown(); super.onDestroy() }
 
     // serve bundled web/dist from a secure https origin
     private inner class Client : WebViewClient() {

@@ -17,7 +17,8 @@ export function Jarvis({ toast }) {
   const [mode, setMode] = useState(() => store('jarvis.style') || 'sphere');
   const [heard, setHeard] = useState(null);
   const [voice, setVoice] = useState(null);
-  const stop = useRef(null), spoken = useRef(null);
+  const stopListen = useRef(null), stopSpeak = useRef(null), seen = useRef(null), voiceRef = useRef(null);
+  voiceRef.current = voice;
 
   useEffect(() => {
     let alive = true;
@@ -30,18 +31,20 @@ export function Jarvis({ toast }) {
         catch (e) { if (alive) setSt((s) => s || { error: e.message }); await new Promise((r) => setTimeout(r, 5000)); }
       }
     })();
-    return () => { alive = false; stop.current?.(); };
+    return () => { alive = false; stopListen.current?.(); stopSpeak.current?.(); };
   }, []);
 
-  // read aloud answers to questions asked by voice, once
+  // read aloud only answers that finish while the app is open, never while the mic is on
   useEffect(() => {
     if (!st?.jobs) return;
-    if (!spoken.current) { spoken.current = new Set(st.jobs.filter((j) => j.status === 'done').map((j) => j.id)); return; }
-    const j = st.jobs.find((j) => j.meta?.voice && j.status === 'done' && !spoken.current.has(j.id));
-    if (!j) return;
-    spoken.current.add(j.id);
+    const prev = seen.current;
+    seen.current = new Map(st.jobs.map((j) => [j.id, j.status]));
+    if (!prev) return;
+    const j = st.jobs.find((j) => j.meta?.voice && j.status === 'done' && prev.has(j.id) && prev.get(j.id) !== 'done');
+    if (!j || voiceRef.current === 'listening') return;
+    stopSpeak.current?.();
     setVoice('speaking');
-    stop.current = speak(j.result.text || '', () => setVoice(null), st.tts ? jarvisTts : null);
+    const s = stopSpeak.current = speak(j.result.text || '', () => { if (stopSpeak.current === s) { stopSpeak.current = null; setVoice((v) => (v === 'speaking' ? null : v)); } }, st.tts ? jarvisTts : null);
   }, [st]);
 
   if (!st) return <div className="view"><div className="jx"><Orb mode={mode} state="thinking" /><p className="jx-status">Mă conectez la Jarvis…</p></div></div>;
@@ -52,11 +55,17 @@ export function Jarvis({ toast }) {
   const send = (e) => { e.preventDefault(); ask(text); setText(''); };
   const pick = (m) => { setMode(m); store('jarvis.style', m); };
   const mic = () => {
-    if (voice) { stop.current?.(); setVoice(null); return; }
-    let last = '';
+    if (voice === 'listening') { stopListen.current?.(); return; }
+    if (stopSpeak.current) { const s = stopSpeak.current; stopSpeak.current = null; s(); }
+    let last = '', sent = false;
+    const go = (t) => { if (!sent && t.trim()) { sent = true; ask(t, true); } };
     setVoice('listening'); setHeard('');
-    stop.current = listen((t, fin) => { last = t; setHeard(t); if (fin) { ask(t, true); last = ''; } },
-      (err) => { setVoice((v) => (v === 'listening' ? null : v)); setHeard(null); if (err) toast(err === 'not-allowed' ? 'Dă voie la microfon' : 'Microfon: ' + err); else if (last) ask(last, true); });
+    stopListen.current = listen((t, fin) => { last = t; setHeard(t); if (fin) go(t); },
+      (err) => {
+        stopListen.current = null;
+        setVoice((v) => (v === 'listening' ? null : v)); setHeard(null);
+        if (err) toast(err === 'not-allowed' ? 'Dă voie la microfon' : 'Microfon: ' + err); else go(last);
+      });
   };
 
   const jobs = st.jobs.filter((j) => j.kind === 'chat'), cur = jobs.at(-1), site = st.jobs.findLast((j) => j.kind === 'site' && j.status !== 'done');

@@ -82,10 +82,14 @@ export function Orb({ mode = 'sphere', state = 'idle' }) {
     let raf, hue = HUE.idle;
     const frame = (ms) => {
       const el = cv.current; if (!el) return;
-      const dpr = Math.min(devicePixelRatio || 1, 2), w = el.clientWidth, h = el.clientHeight;
-      if (el.width !== w * dpr) { el.width = w * dpr; el.height = h * dpr; }
-      c.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const t = ms / 1000 * (calm ? 0.25 : 1), { mode, state } = st.current;
+      const { mode, state } = st.current;
+      // blurred blob looks the same at 1x and costs a quarter of the pixels on phones
+      const dpr = mode === 'blob' ? 1 : Math.min(devicePixelRatio || 1, 2), w = el.clientWidth, h = el.clientHeight;
+      const W = Math.round(w * dpr), H = Math.round(h * dpr);
+      if (!w || !h) { raf = requestAnimationFrame(frame); return; }
+      if (el.width !== W || el.height !== H) { el.width = W; el.height = H; }
+      c.setTransform(W / w, 0, 0, H / h, 0, 0);
+      const t = ms / 1000 * (calm ? 0.25 : 1);
       hue += (HUE[state] - hue) * 0.05;
       c.clearRect(0, 0, w, h);
       c.globalCompositeOperation = 'lighter';
