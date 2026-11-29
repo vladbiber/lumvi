@@ -191,7 +191,12 @@ export const gEvents = (from, to) => api(`/api/gcal/events?from=${encodeURICompo
 export const gAdd = (title, due) => api('/api/gcal/events', { method: 'POST', body: { title, due } });
 export const gDel = (id) => api('/api/gcal/events/' + id, { method: 'DELETE' });
 export const gAuthUrl = (redirect) => api('/api/gcal/authurl?redirect=' + encodeURIComponent(redirect));
-export const gExchange = async (code, redirect) => { await api('/api/gcal/exchange', { method: 'POST', body: { code, redirect } }); set({ google: true }); };
+// the OAuth redirect reloads the app, so wait for boot and a server before spending the one-time code
+async function online() {
+  for (let i = 0; i < 100 && !S.ready; i++) await new Promise((r) => setTimeout(r, 50));
+  return S.server || findServer();
+}
+export const gExchange = async (code, redirect) => { await online(); await api('/api/gcal/exchange', { method: 'POST', body: { code, redirect } }); set({ google: true }); };
 export const gDisconnect = async () => { await api('/api/gcal/disconnect', { method: 'POST' }); set({ google: false }); };
 
 export async function setServers(list) { set({ servers: list }); await persist(); findServer(); }
