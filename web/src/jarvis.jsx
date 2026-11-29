@@ -1,14 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
+import { Orb } from './orb.jsx';
+import { canListen, listen, speak } from './voice.js';
 import { jarvisGet, jarvisPost, authInfo } from './store.js';
 import { Icon, Sheet } from './ui.jsx';
 
-const RUN = [['laptop', 'Laptop'], ['server', 'Miniserver']];
+const STYLES = [['sphere', 'Sferă'], ['hud', 'HUD'], ['blob', 'Undă']];
+const STATUS = { idle: 'Te ascult când vrei', listening: 'Ascult…', speaking: 'Vorbesc', thinking: 'Lucrez' };
+const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch {} };
 
 export function Jarvis({ toast }) {
   const [st, setSt] = useState(null);
   const [text, setText] = useState('');
   const [wa, setWa] = useState(false);
-  const end = useRef(null);
+  const [hist, setHist] = useState(false);
+  const [mode, setMode] = useState(() => store('jarvis.style') || 'sphere');
+  const [heard, setHeard] = useState(null);
+  const [voice, setVoice] = useState(null);
+  const stop = useRef(null), spoken = useRef(null);
 
   useEffect(() => {
     let alive = true;
@@ -21,43 +29,81 @@ export function Jarvis({ toast }) {
         catch (e) { if (alive) setSt((s) => s || { error: e.message }); await new Promise((r) => setTimeout(r, 5000)); }
       }
     })();
-    return () => { alive = false; };
+    return () => { alive = false; stop.current?.(); };
   }, []);
-  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [st?.jobs?.length, st?.jobs?.at(-1)?.status]);
 
-  if (!st) return <div className="view"><p className="muted">Mă conectez la Jarvis…</p></div>;
-  if (st.error) return <div className="view"><header className="view-head"><h1>Jarvis</h1></header><p className="muted">{st.error}</p></div>;
+  // read aloud answers to questions asked by voice, once
+  useEffect(() => {
+    if (!st?.jobs) return;
+    if (!spoken.current) { spoken.current = new Set(st.jobs.filter((j) => j.status === 'done').map((j) => j.id)); return; }
+    const j = st.jobs.find((j) => j.meta?.voice && j.status === 'done' && !spoken.current.has(j.id));
+    if (!j) return;
+    spoken.current.add(j.id);
+    setVoice('speaking');
+    stop.current = speak(j.result.text || '', () => setVoice(null));
+  }, [st]);
+
+  if (!st) return <div className="view"><div className="jx"><Orb mode={mode} state="thinking" /><p className="jx-status">Mă conectez la Jarvis…</p></div></div>;
+  if (st.error) return <div className="view"><div className="jx"><Orb mode={mode} state="idle" /><p className="jx-status">{st.error}</p></div></div>;
 
   const act = (p, b) => jarvisPost(p, b).then((s) => s.jobs && setSt(s)).catch((e) => toast(e.message));
-  const send = (e) => { e.preventDefault(); if (!text.trim()) return; act('/chat', { text }); setText(''); };
+  const ask = (t, byVoice) => { if (t.trim()) act('/chat', { text: t, voice: !!byVoice }); };
+  const send = (e) => { e.preventDefault(); ask(text); setText(''); };
+  const pick = (m) => { setMode(m); store('jarvis.style', m); };
+  const mic = () => {
+    if (voice) { stop.current?.(); setVoice(null); return; }
+    let last = '';
+    setVoice('listening'); setHeard('');
+    stop.current = listen((t, fin) => { last = t; setHeard(t); if (fin) { ask(t, true); last = ''; } },
+      (err) => { setVoice((v) => (v === 'listening' ? null : v)); setHeard(null); if (err) toast(err === 'not-allowed' ? 'Dă voie la microfon' : 'Microfon: ' + err); else if (last) ask(last, true); });
+  };
+
+  const jobs = st.jobs.filter((j) => j.kind === 'chat'), cur = jobs.at(-1), site = st.jobs.findLast((j) => j.kind === 'site' && j.status !== 'done');
+  const busy = st.jobs.find((j) => j.status === 'running' || j.status === 'queued');
+  const state = voice || (busy ? 'thinking' : 'idle');
   const online = st.runners[st.runner];
+  const line = voice === 'listening' ? (heard || 'Ascult…')
+    : busy ? (busy.status === 'queued' ? `Aștept ${busy.runner === 'laptop' ? 'laptopul' : 'miniserverul'}${st.runners[busy.runner] ? '' : ' (e oprit)'}` : busy.log.at(-1) || 'Lucrez…')
+    : STATUS[state];
   return (
-    <div className="view jarvis">
-      <header className="view-head">
-        <h1>Jarvis</h1><span className="grow" />
-        <button className="btn ghost" onClick={() => setWa(true)}><Icon n="users" size={16} />WhatsApp</button>
-      </header>
-      <div className="row">
-        <div className="seg">{RUN.map(([k, l]) => <button key={k} className={st.runner === k ? 'on' : ''} onClick={() => act('/config', { runner: k })}><i className={'dot ' + (st.runners[k] ? 'ok' : 'off')} />{l}</button>)}</div>
-        <span className="muted small">{online ? 'Claude Code e pornit acolo' : 'Runner-ul nu răspunde, sarcinile așteaptă'}</span>
-        <span className="grow" />
-        <button className="btn ghost" onClick={() => jarvisPost('/new', {}).then(() => toast('Conversație nouă'))}>Conversație nouă</button>
+    <div className="view">
+      <div className={'jx jx-' + mode}>
+        <header className="jx-top">
+          <b className="jx-name">JARVIS</b>
+          <div className="jx-pills" role="group" aria-label="Unde rulează">{[['laptop', 'Laptop'], ['server', 'Miniserver']].map(([k, l]) => <button key={k} className={st.runner === k ? 'on' : ''} onClick={() => act('/config', { runner: k })}><i className={'dot' + (st.runners[k] ? ' ok' : '')} />{l}</button>)}</div>
+          <span className="grow" />
+          <div className="jx-pills" role="group" aria-label="Stil">{STYLES.map(([k, l]) => <button key={k} className={mode === k ? 'on' : ''} onClick={() => pick(k)}>{l}</button>)}</div>
+          <button className="jx-icon" onClick={() => setHist(true)} aria-label="Istoric"><Icon n="notes" size={18} /></button>
+          <button className="jx-icon" onClick={() => setWa(true)} aria-label="WhatsApp"><Icon n="users" size={18} /></button>
+          <button className="jx-icon" onClick={() => jarvisPost('/new', {}).then(() => toast('Conversație nouă'))} aria-label="Conversație nouă"><Icon n="plus" size={18} /></button>
+        </header>
+        {st.alerts.map((a) => <div key={a.id} className="j-alert"><Icon n="spark" /><span className="grow">{a.text}</span><button className="btn ghost" onClick={() => act(`/alerts/${a.id}/ack`, {})}>Am văzut</button></div>)}
+        <div className="jx-stage" onClick={canListen() ? mic : undefined}>
+          <Orb mode={mode} state={state} />
+          <p className={'jx-status' + (voice === 'listening' && heard ? ' heard' : '')} aria-live="polite">{line}</p>
+          {!online && !busy && <p className="jx-note">Claude Code nu răspunde pe {st.runner === 'laptop' ? 'laptop' : 'miniserver'}</p>}
+        </div>
+        <div className="jx-sub" aria-live="polite">
+          {site && <p className="jx-ask">WhatsApp: {site.meta.who} cere «{site.meta.text}»</p>}
+          {cur && <><p className="jx-ask">{cur.prompt}</p>
+            {cur.status === 'done' && <p className="jx-ans">{cur.result.text}</p>}
+            {cur.status === 'error' && <p className="jx-ans late">{cur.result?.error}</p>}</>}
+          {!cur && !site && <p className="jx-ask">Spune-i sau scrie-i ce vrei să facă. Rulează Claude Code pe {st.runner === 'laptop' ? 'laptop' : 'miniserver'}.</p>}
+        </div>
+        <form className="jx-compose" onSubmit={send}>
+          {canListen() && <button type="button" className={'jx-mic' + (voice ? ' on' : '')} onClick={mic} aria-label={voice ? 'Oprește' : 'Vorbește'}><Mic /></button>}
+          <textarea rows={1} value={text} onChange={(e) => setText(e.target.value)} placeholder="Scrie-i lui Jarvis…" aria-label="Mesaj pentru Jarvis"
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) send(e); }} />
+          <button className="jx-send" aria-label="Trimite" disabled={!text.trim()}><Icon n="check" /></button>
+        </form>
       </div>
-      {st.alerts.map((a) => <div key={a.id} className="j-alert"><Icon n="spark" /><span className="grow">{a.text}</span><button className="btn ghost" onClick={() => act(`/alerts/${a.id}/ack`, {})}>Am văzut</button></div>)}
-      <div className="j-thread">
-        {!st.jobs.length && <p className="muted">Scrie-i ce vrei să facă. Rulează Claude Code pe {st.runner === 'laptop' ? 'laptop' : 'miniserver'}, cu aceleași unelte și memorii.</p>}
-        {st.jobs.map((j) => <Job key={j.id} j={j} />)}
-        <div ref={end} />
-      </div>
-      <form className="j-compose" onSubmit={send}>
-        <textarea rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Ce fac?" aria-label="Mesaj pentru Jarvis"
-          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) send(e); }} />
-        <button className="btn primary round" aria-label="Trimite" disabled={!text.trim()}><Icon n="check" /></button>
-      </form>
+      {hist && <Sheet open onClose={() => setHist(false)} title="Istoric"><div className="j-thread">{st.jobs.map((j) => <Job key={j.id} j={j} />)}</div></Sheet>}
       {wa && <WhatsApp st={st} act={act} onClose={() => setWa(false)} />}
     </div>
   );
 }
+
+const Mic = () => <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><rect x="9" y="3" width="6" height="12" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>;
 
 function Job({ j }) {
   const r = j.result;

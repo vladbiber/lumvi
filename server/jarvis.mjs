@@ -218,10 +218,10 @@ export async function route(req, res, url, me, { json, send }) {
     try { return send(res, 200, { code: await wa.pair(phone) }); } catch (e) { return send(res, 400, { error: e.message }); }
   }
   if (p === '/chat' && req.method === 'POST') {
-    const { text, runner } = await json(req);
+    const { text, runner, voice } = await json(req);
     if (typeof text !== 'string' || !text.trim()) return send(res, 400, { error: 'Scrie ceva' });
     const r = runner === 'server' || runner === 'laptop' ? runner : cfg.runner;
-    addJob('chat', text.slice(0, 20000), {}, r);
+    addJob('chat', text.slice(0, 20000), { voice: !!voice }, r);
     wake('ui');
     return send(res, 200, state());
   }

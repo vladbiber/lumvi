@@ -17,11 +17,20 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import org.json.JSONObject
 import java.io.IOException
+import java.util.Locale
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var rec: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,7 +84,58 @@ class MainActivity : Activity() {
                 Jarvis.start(this@MainActivity)
             }
         }
+
+        @JavascriptInterface fun listen() = runOnUiThread { startListen() }
+        @JavascriptInterface fun stopListen() = runOnUiThread { rec?.stopListening() }
+        @JavascriptInterface fun speak(t: String) = runOnUiThread { say(t) }
+        @JavascriptInterface fun hush() = runOnUiThread { tts?.stop() }
     }
+
+    private fun js(f: String, vararg a: Any) = web.evaluateJavascript("window.$f&&$f(${a.joinToString(",") { if (it is String) JSONObject.quote(it) else it.toString() }})", null)
+
+    private fun startListen() {
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 3)
+            js("__jarvisListenEnd", "not-allowed"); return
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) { js("__jarvisListenEnd", "recunoașterea vocală lipsește pe telefon"); return }
+        rec?.destroy()
+        rec = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+                fun text(b: Bundle?) = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                override fun onPartialResults(b: Bundle?) { text(b)?.let { js("__jarvisHeard", it, false) } }
+                override fun onResults(b: Bundle?) { text(b)?.let { js("__jarvisHeard", it, true) }; js("__jarvisListenEnd", "") }
+                override fun onError(e: Int) { js("__jarvisListenEnd", if (e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) "" else "cod $e") }
+                override fun onReadyForSpeech(p: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(v: Float) {}
+                override fun onBufferReceived(b: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onEvent(t: Int, p: Bundle?) {}
+            })
+            startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ro-RO")
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
+        }
+    }
+
+    private fun say(t: String) {
+        val go = { tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "j") }
+        if (tts != null) { go(); return }
+        tts = TextToSpeech(this) { ok ->
+            if (ok != TextToSpeech.SUCCESS) { js("__jarvisSpoke"); return@TextToSpeech }
+            tts?.language = Locale("ro", "RO")
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {}
+                override fun onDone(id: String?) { runOnUiThread { js("__jarvisSpoke") } }
+                @Deprecated("") override fun onError(id: String?) { runOnUiThread { js("__jarvisSpoke") } }
+            })
+            go()
+        }
+    }
+
+    override fun onDestroy() { rec?.destroy(); tts?.shutdown(); super.onDestroy() }
 
     // serve bundled web/dist from a secure https origin
     private inner class Client : WebViewClient() {
