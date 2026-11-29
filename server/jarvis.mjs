@@ -1,0 +1,249 @@
+// Jarvis: chat + jobs run by Claude Code on a chosen machine (runner), WhatsApp triage, phone alarms.
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const OWNER = process.env.JARVIS_OWNER || '';
+const OLLAMA = process.env.OLLAMA_URL || 'http://127.0.0.1:11434';
+const CODEX = process.env.CODEX_BIN || path.join(os.homedir(), '.local/codex/bin/codex');
+const FLUSH_MS = 3 * 60 * 1000;
+let db, upsert, dataDir, cfgFile, key, wa;
+let cfg = { runner: 'laptop', model: 'qwen3:4b-instruct', chats: {} };
+const seen = new Map();          // jid -> name; metadata only, never message text
+const runners = {};              // name -> last poll ms
+const waiters = new Set();       // pending long-polls: {kind, resolve}
+let queue = [];                  // relevant WhatsApp messages waiting for Codex; memory only
+
+export const enabled = () => !!OWNER;
+
+export function init(ctx) {
+  ({ db, upsert, dataDir } = ctx);
+  if (!enabled()) return;
+  db.exec(`
+CREATE TABLE IF NOT EXISTS jarvis_jobs(id TEXT PRIMARY KEY, kind TEXT, runner TEXT, status TEXT, prompt TEXT, meta TEXT, session TEXT, result TEXT, log TEXT, created INTEGER, updated INTEGER);
+CREATE TABLE IF NOT EXISTS jarvis_alerts(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, created INTEGER, acked INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS jarvis_kv(k TEXT PRIMARY KEY, v TEXT);`);
+  cfgFile = path.join(dataDir, 'jarvis.json');
+  try { cfg = { ...cfg, ...JSON.parse(fs.readFileSync(cfgFile, 'utf8')) }; } catch {}
+  const kf = path.join(dataDir, 'jarvis-runner.key');
+  if (!fs.existsSync(kf)) fs.writeFileSync(kf, crypto.randomBytes(24).toString('base64url'), { mode: 0o600 });
+  key = fs.readFileSync(kf, 'utf8').trim();
+  // a job left running by a restart will never report back
+  db.prepare("UPDATE jarvis_jobs SET status='error', result=? WHERE status='running'").run(JSON.stringify({ error: 'Serverul a repornit în timpul lucrului' }));
+  setInterval(() => flush().catch((e) => console.error('jarvis flush', e.message)), FLUSH_MS).unref();
+  if (process.env.JARVIS_WA === '1') import('./wa.mjs').then((m) => { wa = m; m.start({ dataDir, onMessage }); }).catch((e) => console.error('jarvis wa', e.message));
+}
+
+const saveCfg = () => fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+const kv = (k, v) => v === undefined ? db.prepare('SELECT v FROM jarvis_kv WHERE k=?').get(k)?.v : db.prepare('INSERT OR REPLACE INTO jarvis_kv VALUES(?,?)').run(k, v);
+const wake = (kind) => { for (const w of [...waiters]) if (w.kind === kind) { waiters.delete(w); w.resolve(); } };
+const wait = (kind, ms) => new Promise((resolve) => { const w = { kind, resolve }; waiters.add(w); setTimeout(() => { waiters.delete(w); resolve(); }, ms); });
+const row = (j) => j && { ...j, meta: JSON.parse(j.meta || '{}'), result: JSON.parse(j.result || 'null'), log: JSON.parse(j.log || '[]') };
+
+export function addJob(kind, prompt, meta = {}, runner = cfg.runner) {
+  const id = crypto.randomUUID(), now = Date.now();
+  const session = kind === 'chat' ? kv('session:' + runner) || null : null;
+  db.prepare('INSERT INTO jarvis_jobs VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(id, kind, runner, 'queued', prompt, JSON.stringify(meta), session, null, '[]', now, now);
+  wake('job:' + runner);
+  return id;
+}
+
+export function alert(text) {
+  db.prepare('INSERT INTO jarvis_alerts(text,created) VALUES(?,?)').run(String(text).slice(0, 500), Date.now());
+  wake('alert');
+}
+
+const SYSTEM = [
+  'Ești Jarvis, asistentul personal al lui Vlad. Răspunzi în română, scurt și concret.',
+  'Ai aceleași unelte și memorii ca în sesiunile lui obișnuite de Claude Code; folosește-le.',
+  'Dacă trebuie să-l anunți urgent (îi sună telefonul): curl -s -X POST "$JARVIS_URL/api/jarvis/runner/alert" -H "x-jarvis-key: $JARVIS_KEY" -H "content-type: application/json" -d \'{"text":"..."}\'. Doar pentru lucruri chiar urgente.',
+].join('\n');
+
+export function sitePrompt({ who, chat, text, sites }) {
+  return [
+    `${who} (chat WhatsApp „${chat}”) i-a cerut lui Vlad: «${text}»`,
+    `Vlad te-a lăsat să faci singur astfel de cereri de la această persoană, dar DOAR pe site-urile: ${sites.join(', ')}. Orice alt site sau o cerere neclară: nu atinge nimic și explică în summary.`,
+    'Reguli: salvează varianta veche înainte de orice modificare (în ~/jarvis-backups/<data>-<site>/), nu șterge pagini sau produse, verifică pe pagina live după, notează intervenția în rankwatch dacă site-ul e urmărit acolo.',
+    'La final: reply = mesajul scurt pe care i-l trimit persoanei pe WhatsApp (ce s-a schimbat, fără detalii tehnice, fără linii de pauză), summary = ce ai făcut, pentru Vlad.',
+  ].join('\n\n');
+}
+
+export const SITE_SCHEMA = { type: 'object', additionalProperties: false, required: ['reply', 'summary', 'done'], properties: { reply: { type: 'string' }, summary: { type: 'string' }, done: { type: 'boolean' } } };
+
+async function finishJob(j, res) {
+  if (j.kind === 'chat' && res.session) kv('session:' + j.runner, res.session);
+  if (j.kind !== 'site') return;
+  const out = res.structured || {};
+  const m = j.meta;
+  if (out.reply && m.jid && wa) await wa.send(m.jid, out.reply, m.key).catch((e) => console.error('jarvis wa send', e.message));
+  saveTask(`${out.done ? 'Făcut' : 'De verificat'}: cererea lui ${m.who}`, '', `«${m.text}»\n\n${out.summary || res.error || ''}\n\nRăspuns trimis: ${out.reply || '(nimic)'}`);
+}
+
+function saveTask(title, due, body) {
+  upsert(OWNER, { id: crypto.randomUUID(), kind: 'task', title: title.slice(0, 200), due: due || null, body, done: false, cat: null, project: null, updated: Date.now(), created: Date.now(), from: 'jarvis' });
+}
+
+// ---- WhatsApp ----
+async function onMessage({ jid, chat, who, text, key: mkey }) {
+  if (chat) seen.set(jid, chat);
+  const c = cfg.chats[jid];
+  if (!c?.on || !text?.trim()) return;
+  if (!(await triage(`${who}: ${text}`))) return;
+  queue.push({ jid, chat: c.name || chat, who, text: text.slice(0, 2000), key: mkey, ts: Date.now() });
+}
+
+export async function triage(text) {
+  try {
+    const r = await fetch(OLLAMA + '/api/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        model: cfg.model, stream: false, think: false, keep_alive: '5m',
+        format: { type: 'object', properties: { relevant: { type: 'boolean' } }, required: ['relevant'] },
+        messages: [
+          { role: 'system', content: 'Clasifici un mesaj WhatsApp primit de Vlad. relevant=true doar dacă e o programare, întâlnire, termen, sarcină de lucru, cerere de modificare la un site sau ceva urgent pentru el. Conversația personală, glumele, pozele fără cerere: false.' },
+          { role: 'user', content: text },
+        ],
+      }),
+    });
+    return JSON.parse((await r.json()).message.content).relevant === true;
+  } catch (e) {
+    console.error('jarvis triage', e.message);
+    return true; // shortcut: Ollama down means Codex sees the message, so nothing gets lost
+  }
+}
+
+const S = (o) => ({ type: 'object', additionalProperties: false, required: Object.keys(o), properties: o });
+const str = { type: 'string' };
+export const BRAIN_SCHEMA = S({ items: { type: 'array', items: S({ i: { type: 'integer' }, kind: { type: 'string', enum: ['appointment', 'task', 'site', 'urgent', 'none'] }, title: str, due: str, site: str }) } });
+
+export function brainPrompt(msgs, now = new Date()) {
+  const local = now.toLocaleString('sv-SE', { timeZone: 'Europe/Bucharest' }).slice(0, 16);
+  return [
+    `Ești filtrul de mesaje al lui Vlad. Acum e ${local} (Europe/Bucharest).`,
+    'Pentru fiecare mesaj de mai jos alege kind: appointment (programare sau întâlnire cu dată), task (ceva de făcut de Vlad), site (cerere de modificare la un site web), urgent (trebuie să afle acum), none.',
+    'title = scurt, în română, cine și ce (ex. „Dentist, dr. Pop”). due = "" sau YYYY-MM-DD sau YYYY-MM-DDTHH:MM, deduce zilele relative („mâine la 3” = data de mâine T15:00).',
+    'site = pentru kind site, numele site-ului din lista permisă a persoanei care se potrivește, altfel "".',
+    'Mesajele:',
+    ...msgs.map((m, i) => `[${i}] chat „${m.chat}”, de la ${m.who}${m.sites?.length ? ` (site-uri permise: ${m.sites.join(', ')})` : ''}: ${m.text}`),
+  ].join('\n');
+}
+
+async function flush() {
+  if (!queue.length) return;
+  const msgs = queue.splice(0).map((m) => ({ ...m, sites: cfg.chats[m.jid]?.trusted ? cfg.chats[m.jid].sites || [] : [] }));
+  const out = await codexJSON(brainPrompt(msgs), BRAIN_SCHEMA);
+  for (const it of out.items || []) {
+    const m = msgs[it.i];
+    if (!m || it.kind === 'none') continue;
+    if (it.kind === 'urgent') alert(`${m.who}: ${it.title}`);
+    if (it.kind === 'appointment' || it.kind === 'task' || it.kind === 'urgent') saveTask(it.title, it.due, `Din WhatsApp, ${m.chat}, ${m.who}: «${m.text}»`);
+    if (it.kind === 'site') {
+      if (it.site && m.sites.includes(it.site)) addJob('site', sitePrompt({ ...m, sites: [it.site] }), { jid: m.jid, key: m.key, who: m.who, text: m.text });
+      else saveTask(`Cerere site de la ${m.who}`, '', `Din WhatsApp, ${m.chat}: «${m.text}»`);
+    }
+  }
+}
+
+function codexJSON(prompt, schema) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-codex-'));
+  const sf = path.join(tmp, 's.json'), out = path.join(tmp, 'o.json');
+  fs.writeFileSync(sf, JSON.stringify(schema));
+  return new Promise((res, rej) => {
+    const ch = spawn(CODEX, ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--output-schema', sf, '-o', out, '-C', tmp, prompt], { stdio: 'ignore' });
+    const t = setTimeout(() => ch.kill('SIGTERM'), 5 * 60 * 1000);
+    ch.on('error', rej);
+    ch.on('close', (code) => {
+      clearTimeout(t);
+      try { res(JSON.parse(fs.readFileSync(out, 'utf8'))); } catch { rej(new Error('codex ' + code)); }
+      fs.rm(tmp, { recursive: true, force: true }, () => {});
+    });
+  });
+}
+
+// ---- HTTP ----
+function state() {
+  const jobs = db.prepare('SELECT * FROM jarvis_jobs ORDER BY created DESC LIMIT 60').all().map(row).reverse();
+  const chats = { ...Object.fromEntries([...seen].map(([jid, name]) => [jid, { name, on: false }])), ...cfg.chats };
+  return {
+    runner: cfg.runner, runners: Object.fromEntries(Object.entries(runners).map(([k, t]) => [k, Date.now() - t < 60000])),
+    chats, wa: wa?.status() || { state: process.env.JARVIS_WA === '1' ? 'pornește' : 'oprit' },
+    jobs, alerts: db.prepare('SELECT * FROM jarvis_alerts WHERE acked=0 ORDER BY id').all(), queued: queue.length,
+  };
+}
+
+export async function route(req, res, url, me, { json, send }) {
+  const p = url.pathname.slice('/api/jarvis'.length);
+  if (!enabled()) return send(res, 404, { error: 'Jarvis nu e pornit pe server' });
+
+  if (p.startsWith('/runner')) {
+    if (req.headers['x-jarvis-key'] !== key) return send(res, 401, { error: 'cheie greșită' });
+    const name = url.searchParams.get('runner') || 'laptop';
+    if (p === '/runner/next') {
+      runners[name] = Date.now();
+      const pick = () => db.prepare("SELECT * FROM jarvis_jobs WHERE status='queued' AND runner=? ORDER BY created LIMIT 1").get(name);
+      let j = pick();
+      if (!j) { await wait('job:' + name, 25000); j = pick(); }
+      runners[name] = Date.now();
+      if (!j) return send(res, 200, { job: null });
+      db.prepare("UPDATE jarvis_jobs SET status='running', updated=? WHERE id=?").run(Date.now(), j.id);
+      return send(res, 200, { job: { id: j.id, kind: j.kind, prompt: j.prompt, session: j.session, system: SYSTEM, schema: j.kind === 'site' ? SITE_SCHEMA : null } });
+    }
+    if (p === '/runner/alert' && req.method === 'POST') { alert((await json(req)).text || 'Jarvis te caută'); return send(res, 200, { ok: true }); }
+    const m = p.match(/^\/runner\/([\w-]+)$/);
+    const j = m && row(db.prepare('SELECT * FROM jarvis_jobs WHERE id=?').get(m[1]));
+    if (!j) return send(res, 404, { error: 'Nu există' });
+    const b = await json(req);
+    const log = [...j.log, ...(b.log || [])].slice(-80);
+    if (b.done) {
+      const status = b.done.error ? 'error' : 'done';
+      db.prepare('UPDATE jarvis_jobs SET status=?, result=?, log=?, session=?, updated=? WHERE id=?').run(status, JSON.stringify(b.done), JSON.stringify(log), b.done.session || j.session, Date.now(), j.id);
+      await finishJob(j, b.done);
+    } else db.prepare('UPDATE jarvis_jobs SET log=?, updated=? WHERE id=?').run(JSON.stringify(log), Date.now(), j.id);
+    wake('ui');
+    return send(res, 200, { ok: true });
+  }
+
+  if (me.id !== OWNER) return send(res, 403, { error: 'Jarvis e doar al lui ' + OWNER });
+  if (p === '/state') {
+    if (url.searchParams.get('wait')) await wait('ui', 20000);
+    return send(res, 200, state());
+  }
+  if (p === '/qr') return send(res, 200, { svg: (await wa?.qrSvg()) || null });
+  if (p === '/chat' && req.method === 'POST') {
+    const { text, runner } = await json(req);
+    if (typeof text !== 'string' || !text.trim()) return send(res, 400, { error: 'Scrie ceva' });
+    const r = runner === 'server' || runner === 'laptop' ? runner : cfg.runner;
+    addJob('chat', text.slice(0, 20000), {}, r);
+    wake('ui');
+    return send(res, 200, state());
+  }
+  if (p === '/new' && req.method === 'POST') { db.prepare("DELETE FROM jarvis_kv WHERE k LIKE 'session:%'").run(); return send(res, 200, { ok: true }); }
+  if (p === '/config' && req.method === 'POST') {
+    const b = await json(req);
+    if (b.runner === 'server' || b.runner === 'laptop') cfg.runner = b.runner;
+    if (b.chat && typeof b.chat.jid === 'string') {
+      const { jid, on, trusted, sites, name } = b.chat;
+      cfg.chats[jid] = { name: String(name || seen.get(jid) || jid).slice(0, 80), on: !!on, trusted: !!trusted, sites: Array.isArray(sites) ? sites.map(String).filter(Boolean).slice(0, 20) : [] };
+      if (!on && !trusted) delete cfg.chats[jid];
+    }
+    saveCfg();
+    return send(res, 200, state());
+  }
+  const jm = p.match(/^\/jobs\/([\w-]+)$/);
+  if (jm && req.method === 'DELETE') { db.prepare("UPDATE jarvis_jobs SET status='error', result=? WHERE id=? AND status='queued'").run(JSON.stringify({ error: 'Anulat' }), jm[1]); return send(res, 200, state()); }
+  if (p === '/alerts') {
+    const since = +url.searchParams.get('since') || 0;
+    const get = () => db.prepare('SELECT * FROM jarvis_alerts WHERE id>? AND acked=0 ORDER BY id').all(since);
+    let a = get();
+    if (!a.length && url.searchParams.get('wait')) { await wait('alert', 45000); a = get(); }
+    return send(res, 200, a);
+  }
+  if (p === '/alert' && req.method === 'POST') { alert((await json(req)).text || 'Test Jarvis'); return send(res, 200, { ok: true }); }
+  const am = p.match(/^\/alerts\/(\d+)\/ack$/);
+  if (am) { db.prepare('UPDATE jarvis_alerts SET acked=1 WHERE id=?').run(+am[1]); return send(res, 200, { ok: true }); }
+  send(res, 404, { error: 'Nu există' });
+}
+
+export const _test = { onMessage, flush, setWa: (w) => { wa = w; }, cfg: () => cfg };

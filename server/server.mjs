@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import * as gcal from './gcal.mjs';
 import * as codex from './codex.mjs';
+import * as jarvis from './jarvis.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = +process.env.PORT || 8790;
@@ -138,6 +139,7 @@ async function route(req, res) {
   if (p === '/api/profiles') return send(res, 200, db.prepare('SELECT id,name,pass IS NOT NULL AS hasPass FROM profiles').all());
   if (p === '/api/login' && req.method === 'POST') { const r = login(await json(req)); return send(res, r.status, r.body); }
 
+  if (p.startsWith('/api/jarvis/runner')) return jarvis.route(req, res, url, null, { json, send });
   const me = auth(req, url);
   if (!me) return send(res, 401, { error: 'Neautentificat' });
 
@@ -175,6 +177,7 @@ async function route(req, res) {
     return send(res, 200, clipList(me.id));
   }
 
+  if (p.startsWith('/api/jarvis')) return jarvis.route(req, res, url, me, { json, send });
   if (p.startsWith('/api/codex')) return codex.route(req, res, url, me, { json, send });
   if (p.startsWith('/api/gcal')) return gcal.route(req, res, url, me, { json, send });
   send(res, 404, { error: 'Nu există' });
@@ -182,6 +185,7 @@ async function route(req, res) {
 
 gcal.init({ db, upsert, dataDir: DATA });
 codex.init({ dataDir: DATA });
+jarvis.init({ db, upsert, dataDir: DATA });
 
 http.createServer((req, res) => route(req, res).catch((e) => {
   console.error(e);

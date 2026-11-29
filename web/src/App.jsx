@@ -3,6 +3,7 @@ import { useStore, boot, fetchProfiles, login, switchProfile, hasToken, logout, 
 import { Today, Notes, Tasks, Calendar, Projects, Clipboard, Editor, useCats } from './views.jsx';
 import { Icon, Sheet, Toast } from './ui.jsx';
 import { Boards } from './board.jsx';
+import { Jarvis } from './jarvis.jsx';
 
 const NAV = [['today', 'Azi', 'today'], ['notes', 'Notițe', 'notes'], ['tasks', 'Sarcini', 'tasks'], ['cal', 'Calendar', 'cal'], ['proj', 'Proiecte', 'proj'], ['board', 'Table', 'board'], ['clip', 'Clipboard', 'clip']];
 const isLoopback = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
@@ -117,6 +118,8 @@ function Shell() {
   const [settings, setSettings] = useState(false);
   const [switcher, setSwitcher] = useState(false);
   const [msg, setMsg] = useState('');
+  const hasJarvis = useStore((s) => s.jarvis);
+  const nav = hasJarvis ? [['jarvis', 'Jarvis', 'spark'], ...NAV] : NAV;
   const profile = useStore((s) => s.profile), online = useStore((s) => s.online), syncing = useStore((s) => s.syncing), pending = useStore((s) => s.outbox.length);
   useTheme();
   const toast = (m) => { setMsg(m); setTimeout(() => setMsg(''), 2200); };
@@ -129,13 +132,13 @@ function Shell() {
     gExchange(code, location.origin + '/').then(() => toast('Google Calendar conectat')).catch((e) => toast(e.message));
   }, []);
 
-  const V = { today: Today, notes: Notes, tasks: Tasks, cal: Calendar, proj: Projects, board: Boards, clip: Clipboard }[view] || Today;
+  const V = { jarvis: Jarvis, today: Today, notes: Notes, tasks: Tasks, cal: Calendar, proj: Projects, board: Boards, clip: Clipboard }[view] || Today;
   const status = !online ? 'Offline' : syncing || pending ? 'Se sincronizează' : 'Sincronizat';
   return (
     <div className="app">
       <aside className="side">
         <Logo />
-        <nav>{NAV.map(([k, l, i]) => <button key={k} className={view === k ? 'on' : ''} onClick={() => go(k)}><Icon n={i} />{l}</button>)}</nav>
+        <nav>{nav.map(([k, l, i]) => <button key={k} className={view === k ? 'on' : ''} onClick={() => go(k)}><Icon n={i} />{l}</button>)}</nav>
         <span className="grow" />
         <button className="side-set" onClick={() => setSettings(true)}><Icon n="gear" />Setări</button>
       </aside>
@@ -149,7 +152,7 @@ function Shell() {
         </div>
         <V open={setEdit} go={go} toast={toast} focus={focusProj} setFocus={setFocusProj} />
       </div>
-      <nav className="tabbar">{NAV.map(([k, l, i]) => <button key={k} className={view === k ? 'on' : ''} onClick={() => go(k)} aria-label={l}><Icon n={i} size={22} /><span>{l}</span></button>)}</nav>
+      <nav className="tabbar">{nav.map(([k, l, i]) => <button key={k} className={view === k ? 'on' : ''} onClick={() => go(k)} aria-label={l}><Icon n={i} size={22} /><span>{l}</span></button>)}</nav>
       {edit && <Editor id={edit} onClose={() => setEdit(null)} />}
       {settings && <Settings onClose={() => setSettings(false)} toast={toast} />}
       {switcher && <Sheet open onClose={() => setSwitcher(false)} title="Schimbă profilul"><Login onDone={() => setSwitcher(false)} /></Sheet>}

@@ -50,6 +50,14 @@ The server also serves `web/dist`, so opening `http://<server>:8790/` is enough.
 
 - **Web**: the server URL. For other builds, set default servers in `web/.env.local`: `VITE_LUMVI_SERVERS=http://192.168.1.10:8790` (comma separated, the first that answers wins). They can also be changed in Settings.
 - **Android**: `npm run build`, then `cd android && gradle assembleRelease`.
+
+## Jarvis (optional)
+
+A personal assistant tab, enabled for one profile with `JARVIS_OWNER=<profile id>` in the server env.
+
+- **Chat** runs Claude Code on a machine of your choice. Start a runner there: `JARVIS_URL=http://host/lumvi JARVIS_KEY=$(cat data/jarvis-runner.key) node tools/jarvis-runner.mjs laptop|server`.
+- **WhatsApp** (`JARVIS_WA=1`, unofficial linked device via Baileys): reads only the chats you tick. A local Ollama model (`OLLAMA_URL`, default model `qwen3:4b-instruct`) drops chit-chat; the rest goes to Codex in batches, which adds appointments and tasks. A chat marked trusted can ask for changes on the sites you list, and Jarvis replies in that chat when done. Message text is never written to disk.
+- **Urgent alerts** ring the Android app like an incoming call, following the phone's ring, vibrate or silent mode.
 - **Linux**: `sh linux/install.sh` installs the `lumvi` command and a menu entry (Chrome/Chromium app window).
 
 Projects can be imported from your git repos with `node tools/import-projects.mjs <server> <profile> <password>`.

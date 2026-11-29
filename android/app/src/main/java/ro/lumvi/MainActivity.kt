@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.view.WindowInsets
+import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -43,6 +44,8 @@ class MainActivity : Activity() {
         }
         web.webViewClient = Client()
         web.webChromeClient = Chrome()
+        web.addJavascriptInterface(Bridge(), "LumviAndroid")
+        Jarvis.start(this)
         root.addView(web, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
         if (savedInstanceState != null) web.restoreState(savedInstanceState) else web.loadUrl("https://$HOST/index.html")
@@ -54,6 +57,25 @@ class MainActivity : Activity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); web.saveState(outState) }
+
+    private inner class Bridge {
+        // called by the Jarvis tab: remember where to listen and start the alarm service
+        @JavascriptInterface
+        fun jarvis(server: String?, token: String?) {
+            if (server.isNullOrEmpty() || token.isNullOrEmpty()) return
+            Jarvis.prefs(this@MainActivity).edit().putString("server", server).putString("token", token).apply()
+            runOnUiThread {
+                if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 2)
+                val nm = getSystemService(android.app.NotificationManager::class.java)
+                if (android.os.Build.VERSION.SDK_INT >= 34 && !nm.canUseFullScreenIntent() && !Jarvis.prefs(this@MainActivity).getBoolean("askedFsi", false)) {
+                    Jarvis.prefs(this@MainActivity).edit().putBoolean("askedFsi", true).apply()
+                    try { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName"))) } catch (_: ActivityNotFoundException) {}
+                }
+                Jarvis.start(this@MainActivity)
+            }
+        }
+    }
 
     // serve bundled web/dist from a secure https origin
     private inner class Client : WebViewClient() {

@@ -29,6 +29,7 @@ let S = {
   seq: 0,
   google: false,
   clips: [],
+  jarvis: false,
 };
 const subs = new Set();
 const emit = () => subs.forEach((f) => f());
@@ -109,7 +110,10 @@ export async function logout() {
 }
 export const hasToken = (pid) => !!S.tokens[pid];
 
-async function refreshMe() { try { const me = await api('/api/me'); set({ google: me.google }); } catch {} }
+async function refreshMe() {
+  try { const me = await api('/api/me'); set({ google: me.google }); } catch {}
+  try { await api('/api/jarvis/state'); set({ jarvis: true }); } catch { set({ jarvis: false }); }
+}
 
 // ---------- items ----------
 export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
@@ -195,3 +199,7 @@ export async function setServers(list) { set({ servers: list }); await persist()
 export const codexStart = (body) => api('/api/codex', { method: 'POST', body });
 export const codexGet = (id) => api('/api/codex/' + id);
 export const codexStop = (id) => api('/api/codex/' + id, { method: 'DELETE' });
+
+export const jarvisGet = (p) => api('/api/jarvis' + p);
+export const jarvisPost = (p, body) => api('/api/jarvis' + p, { method: 'POST', body });
+export const authInfo = () => ({ server: S.server, token: S.profile && S.tokens[S.profile.id] });
