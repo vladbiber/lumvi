@@ -111,13 +111,13 @@ function readBody(req, limit) {
 // shortcut: board photos travel inline as data URLs, so sync bodies can be big; move to a files table if boards get photo-heavy
 const json = async (req) => { const b = await readBody(req, 40e6); return b.length ? JSON.parse(b) : {}; };
 
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.json': 'application/json', '.ico': 'image/x-icon' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.json': 'application/json', '.ico': 'image/x-icon', '.apk': 'application/vnd.android.package-archive' };
 function serveStatic(res, pathname) {
   let f = path.normalize(path.join(WEB, decodeURIComponent(pathname)));
   if (!f.startsWith(WEB)) return send(res, 403, { error: 'no' });
   if (!fs.existsSync(f) || fs.statSync(f).isDirectory()) f = path.join(WEB, 'index.html');
   if (!fs.existsSync(f)) return send(res, 404, { error: 'web/dist lipsește' });
-  res.writeHead(200, { 'content-type': MIME[path.extname(f)] || 'application/octet-stream', 'cache-control': f.endsWith('.html') || f.endsWith('sw.js') ? 'no-cache' : 'max-age=31536000' });
+  res.writeHead(200, { 'content-type': MIME[path.extname(f)] || 'application/octet-stream', 'cache-control': /\.(html|apk)$|sw\.js$/.test(f) ? 'no-cache' : 'max-age=31536000' });
   fs.createReadStream(f).pipe(res);
 }
 
