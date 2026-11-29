@@ -50,7 +50,9 @@ export async function start({ dataDir, onMessage }) {
         if (!groups.has(jid)) groups.set(jid, (await sock.groupMetadata(jid).catch(() => null))?.subject || 'Grup');
         chat = groups.get(jid);
       }
-      onMessage({ jid, chat, who: m.pushName || 'cineva', text: text(m), key: m.key }).catch((e) => console.error('jarvis msg', e.message));
+      const inner = m.message?.ephemeralMessage?.message || m.message?.viewOnceMessage?.message || m.message;
+      const media = inner?.imageMessage ? () => B.downloadMediaMessage({ ...m, message: inner }, 'buffer', {}) : null;
+      onMessage({ jid, chat, who: m.pushName || 'cineva', text: text(m), key: m.key, media }).catch((e) => console.error('jarvis msg', e.message));
     }
   });
 }
@@ -62,7 +64,7 @@ export async function pair(phone) {
   return c.match(/.{1,4}/g).join('-');
 }
 
-export async function send(jid, body, quoted) {
+export async function send(jid, body, quoted, img) {
   if (st !== 'conectat') throw new Error('WhatsApp neconectat');
-  await sock.sendMessage(jid, { text: body }, quoted ? { quoted: { key: quoted, message: { conversation: '' } } } : {});
+  await sock.sendMessage(jid, img ? { image: img.buf, mimetype: img.type, ...(body && { caption: body }) } : { text: body }, quoted ? { quoted: { key: quoted, message: { conversation: '' } } } : {});
 }

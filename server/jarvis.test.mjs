@@ -15,7 +15,7 @@ const root = path.dirname(import.meta.dirname);
 const ollama = http.createServer((req, res) => { let b = ''; req.on('data', (d) => (b += d)); req.on('end', () => { const t = JSON.parse(b).messages[1].content; res.end(JSON.stringify({ message: { content: JSON.stringify({ relevant: !t.includes('glumă') }) } })); }); }).listen(18799);
 // fake codex: msg 0 appointment, msg 1 site on granulator
 const codex = path.join(dir, 'codex');
-fs.writeFileSync(codex, `#!${process.execPath}\nconst a=process.argv;require('fs').writeFileSync(a[a.indexOf('-o')+1],JSON.stringify({items:[{i:0,kind:'appointment',title:'Dentist',due:'2026-12-01T15:00',site:''},{i:1,kind:'site',title:'Telefon',due:'',site:'granulator'}]}));`, { mode: 0o755 });
+fs.writeFileSync(codex, `#!${process.execPath}\nconst a=process.argv;require('fs').writeFileSync(${JSON.stringify(path.join(dir, 'codex-args'))},JSON.stringify(a.slice(2)));require('fs').writeFileSync(a[a.indexOf('-o')+1],JSON.stringify({items:[{i:0,kind:'appointment',title:'Dentist',due:'2026-12-01T15:00',site:''},{i:1,kind:'site',title:'Telefon',due:'',site:'granulator'}]}));`, { mode: 0o755 });
 // fake claude: echoes the prompt, structured answer for site jobs
 const claude = path.join(dir, 'claude');
 fs.writeFileSync(claude, `#!${process.execPath}\nconst a=process.argv;const s=a.includes('--json-schema');console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',name:'Bash',input:{command:'ls'}}]}}));console.log(JSON.stringify({type:'result',is_error:false,result:'ok:'+a[a.indexOf('-p')+1],session_id:'s1',structured_output:s?{reply:'Gata, am schimbat.',summary:'telefon schimbat',done:true}:undefined}));`, { mode: 0o755 });
@@ -48,7 +48,14 @@ test('WhatsApp: only allowed chats, triage, codex -> task + site job + reply', a
   await onMessage({ jid: 'tata@s', chat: 'Tata', who: 'Tata', text: 'glumă cu pisici' });
   await onMessage({ jid: 'tata@s', chat: 'Tata', who: 'Tata', text: 'dentist luni la 3', key: { id: 'k0' } });
   await onMessage({ jid: 'tata@s', chat: 'Tata', who: 'Tata', text: 'schimbă telefonul pe granulator', key: { id: 'k1' } });
+  await onMessage({ jid: 'tata@s', chat: 'Tata', who: 'Tata', text: '', media: async () => Buffer.from('fără text') });
+  await onMessage({ jid: 'tata@s', chat: 'Tata', who: 'Tata', text: 'uite lista', media: async () => Buffer.from('jpg') });
   await flush();
+  const args = JSON.parse(fs.readFileSync(path.join(dir, 'codex-args'), 'utf8'));
+  const img = args[args.indexOf('-i') + 1];
+  assert.equal(args.filter((x) => x === '-i').length, 1, 'doar poza cu text ajunge la Codex');
+  assert.match(args.at(-1), /\[2\] .*\[cu poză\]: uite lista/);
+  assert.equal(fs.existsSync(img), false, 'poza se șterge după citire');
   assert.equal(tasks.length, 1);
   assert.equal(tasks[0][0], 'vlad');
   assert.equal(tasks[0][1].due, '2026-12-01T15:00');
@@ -96,6 +103,13 @@ test('HTTP: chat job through runner, session kept, alerts', async () => {
       const list = (await call('/convs', vlad)).body;
       assert.equal(list.length, 1);
       assert.equal(list[0].title, 'salut');
+      await call('/chat', vlad, { text: 'ce e aici', runner: 'laptop', imgs: [{ type: 'image/png', data: Buffer.from('png').toString('base64') }] });
+      for (let i = 0; i < 60; i++) { st = (await call('/state', vlad)).body; if (st.jobs.at(-1)?.status === 'done') break; await new Promise((x) => setTimeout(x, 200)); }
+      assert.match(st.jobs.at(-1).result.text, /ce e aici\n\nPoze atașate: \S+\.png/);
+      assert.deepEqual(fs.readdirSync(path.join(data, 'jarvis-img')), [], 'poza din chat se șterge după răspuns');
+      assert.equal((await call('/chat', vlad, { imgs: [{ type: 'text/html', data: 'eA==' }] })).status, 400, 'doar poze');
+      const w = await fetch(B + '/api/jarvis/runner/wa?to=tata&text=x', { method: 'POST', headers: { 'x-jarvis-key': key } });
+      assert.equal(w.status, 400, 'nu trimite în chaturi nebifate');
     } finally { r.kill(); }
     await call('/alert', vlad, { text: 'sună-l' });
     const a = (await call('/alerts', vlad)).body;

@@ -453,6 +453,11 @@ code { font-size: 13px; background: var(--bg2); padding: 1px 6px; border-radius:
 .jx-mic { color: #fff; background: linear-gradient(135deg, var(--accent), #c56bf0); box-shadow: 0 0 24px -4px var(--accent); }
 .jx-mic.on { background: #ff5d7a; box-shadow: 0 0 0 0 rgba(255,93,122,.6); animation: jx-ping 1.4s infinite; }
 .jx-send { color: var(--lime-ink); background: var(--lime); }
+.jx-att { flex: none; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; color: rgba(238,234,248,.7); cursor: pointer; }
+.jx-att:hover { color: #fff; }
+.jx-imgs { position: relative; z-index: 2; display: flex; gap: 8px; margin: 0 16px; overflow-x: auto; }
+.jx-imgs button { flex: none; padding: 0; border-radius: 10px; overflow: hidden; border: 1px solid rgba(255,255,255,.2); }
+.jx-imgs img { display: block; width: 56px; height: 56px; object-fit: cover; }
 .jx-send:disabled { opacity: .3; }
 .jx :focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
 @keyframes jx-ping { 70% { box-shadow: 0 0 0 16px rgba(255,93,122,0); } 100% { box-shadow: 0 0 0 0 rgba(255,93,122,0); } }

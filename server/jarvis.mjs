@@ -19,6 +19,8 @@ const seen = new Map();          // jid -> name; metadata only, never message te
 const runners = {};              // name -> last poll ms
 const waiters = new Set();       // pending long-polls: {kind, resolve}
 let queue = [];                  // relevant WhatsApp messages waiting for Codex; memory only
+let imgDir;                      // photos live only until the job that reads them ends
+const IMG_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 
 export const enabled = () => !!OWNER;
 
@@ -36,6 +38,9 @@ CREATE TABLE IF NOT EXISTS jarvis_kv(k TEXT PRIMARY KEY, v TEXT);`);
   const kf = path.join(dataDir, 'jarvis-runner.key');
   if (!fs.existsSync(kf)) fs.writeFileSync(kf, crypto.randomBytes(24).toString('base64url'), { mode: 0o600 });
   key = fs.readFileSync(kf, 'utf8').trim();
+  imgDir = path.join(dataDir, 'jarvis-img');
+  fs.mkdirSync(imgDir, { recursive: true, mode: 0o700 });
+  for (const f of fs.readdirSync(imgDir)) if (Date.now() - fs.statSync(path.join(imgDir, f)).mtimeMs > 864e5) fs.rmSync(path.join(imgDir, f), { force: true });
   // a job left running by a restart will never report back
   db.prepare("UPDATE jarvis_jobs SET status='error', result=? WHERE status='running'").run(JSON.stringify({ error: 'Serverul a repornit în timpul lucrului' }));
   setInterval(() => flush().catch((e) => console.error('jarvis flush', e.message)), FLUSH_MS).unref();
@@ -46,6 +51,15 @@ const saveCfg = () => fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2), { 
 const kv = (k, v) => v === undefined ? db.prepare('SELECT v FROM jarvis_kv WHERE k=?').get(k)?.v : db.prepare('INSERT OR REPLACE INTO jarvis_kv VALUES(?,?)').run(k, v);
 const wake = (kind) => { for (const w of [...waiters]) if (w.kind === kind) { waiters.delete(w); w.resolve(); } };
 const wait = (kind, ms) => new Promise((resolve) => { const w = { kind, resolve }; waiters.add(w); setTimeout(() => { waiters.delete(w); resolve(); }, ms); });
+export function saveImg(buf, type) {
+  const ext = IMG_TYPES[type];
+  if (!ext || !buf?.length || buf.length > 15e6) throw Object.assign(new Error('Doar poze JPG/PNG/WEBP sub 15 MB'), { status: 400 });
+  const id = crypto.randomUUID() + '.' + ext;
+  fs.writeFileSync(path.join(imgDir, id), buf, { mode: 0o600 });
+  return id;
+}
+const imgPath = (id) => /^[\w-]+\.(jpg|png|webp)$/.test(id || '') ? path.join(imgDir, id) : null;
+const dropImgs = (ids) => { for (const id of ids || []) { const f = imgPath(id); if (f) fs.rmSync(f, { force: true }); } };
 const row = (j) => j && { ...j, meta: JSON.parse(j.meta || '{}'), result: JSON.parse(j.result || 'null'), log: JSON.parse(j.log || '[]') };
 
 // group pre-conversation chat jobs by the session chain they resumed
@@ -89,6 +103,8 @@ const SYSTEM = [
   'Ai aceleași unelte și memorii ca în sesiunile lui obișnuite de Claude Code; folosește-le.',
   'Calendarul lui Vlad (Google) îl folosești DOAR prin Lumvi, nu prin conectorul claude.ai: curl -s "$JARVIS_URL/api/jarvis/runner/calendar?from=2026-11-29T00:00:00%2B02:00&to=2026-11-30T00:00:00%2B02:00" -H "x-jarvis-key: $JARVIS_KEY" (listă); adaugi cu POST la aceeași adresă, -H "content-type: application/json" -d \'{"title":"...","due":"YYYY-MM-DDTHH:MM","end":"YYYY-MM-DDTHH:MM","where":"...","note":"..."}\' (ora României; due fără oră = toată ziua); PATCH/DELETE pe /calendar/<id>. Pune fiecare punct din program ca eveniment separat.',
   'Dacă trebuie să-l anunți urgent (îi sună telefonul): curl -s -X POST "$JARVIS_URL/api/jarvis/runner/alert" -H "x-jarvis-key: $JARVIS_KEY" -H "content-type: application/json" -d \'{"text":"..."}\'. Doar pentru lucruri chiar urgente.',
+  'Pe WhatsApp trimiți DOAR când Vlad îți cere explicit, și doar în chaturile bifate în Lumvi: curl -s -X POST "$JARVIS_URL/api/jarvis/runner/wa" -H "x-jarvis-key: $JARVIS_KEY" --url-query "to=<numele chatului>" --url-query "text=<mesaj>" (doar text) sau adaugi -H "content-type: image/jpeg" --data-binary @poza.jpg ca să trimiți o poză cu text dedesubt (png/webp la fel, cu tipul lor).',
+  'Dacă Vlad îți atașează poze, căile lor sunt la finalul mesajului; deschide-le și uită-te la ele.',
 ].join('\n');
 
 export function sitePrompt({ who, chat, text, sites }) {
@@ -115,12 +131,15 @@ function saveTask(title, due, body) {
 }
 
 // ---- WhatsApp ----
-async function onMessage({ jid, chat, who, text, key: mkey }) {
+async function onMessage({ jid, chat, who, text, key: mkey, media }) {
   if (chat) seen.set(jid, chat);
   const c = cfg.chats[jid];
+  // photos only with a caption: the caption is what the local triage can judge
   if (!c?.on || !text?.trim()) return;
-  if (!(await triage(`${who}: ${text}`))) return;
-  queue.push({ jid, chat: c.name || chat, who, text: text.slice(0, 2000), key: mkey, ts: Date.now() });
+  if (!(await triage(`${who}: ${text}${media ? ' (cu poză atașată)' : ''}`))) return;
+  let img = null;
+  if (media) try { img = saveImg(await media(), 'image/jpeg'); } catch (e) { console.error('jarvis wa img', e.message); }
+  queue.push({ jid, chat: c.name || chat, who, text: text.slice(0, 2000), key: mkey, ts: Date.now(), img });
 }
 
 export async function triage(text) {
@@ -154,20 +173,22 @@ export function brainPrompt(msgs, now = new Date()) {
     'Pentru fiecare mesaj de mai jos alege kind: appointment (programare sau întâlnire cu dată), task (ceva de făcut de Vlad), site (cerere de modificare la un site web), urgent (trebuie să afle acum), none.',
     'title = scurt, în română, cine și ce (ex. „Dentist, dr. Pop”). due = "" sau YYYY-MM-DD sau YYYY-MM-DDTHH:MM, deduce zilele relative („mâine la 3” = data de mâine T15:00).',
     'site = pentru kind site, numele site-ului din lista permisă a persoanei care se potrivește, altfel "".',
+    'Un mesaj cu mai multe lucruri de făcut (o listă, sau o poză cu o listă) dă câte un item pentru fiecare, cu același i. Pozele atașate sunt în ordinea mesajelor care le au; citește-le.',
     'Mesajele:',
-    ...msgs.map((m, i) => `[${i}] chat „${m.chat}”, de la ${m.who}${m.sites?.length ? ` (site-uri permise: ${m.sites.join(', ')})` : ''}: ${m.text}`),
+    ...msgs.map((m, i) => `[${i}] chat „${m.chat}”, de la ${m.who}${m.sites?.length ? ` (site-uri permise: ${m.sites.join(', ')})` : ''}${m.img ? ' [cu poză]' : ''}: ${m.text}`),
   ].join('\n');
 }
 
 async function flush() {
   if (!queue.length) return;
   const msgs = queue.splice(0).map((m) => ({ ...m, sites: cfg.chats[m.jid]?.trusted ? cfg.chats[m.jid].sites || [] : [] }));
-  const out = await codexJSON(brainPrompt(msgs), BRAIN_SCHEMA);
+  const imgs = msgs.map((m) => m.img && imgPath(m.img)).filter(Boolean);
+  const out = await codexJSON(brainPrompt(msgs), BRAIN_SCHEMA, imgs).finally(() => dropImgs(msgs.map((m) => m.img)));
   for (const it of out.items || []) {
     const m = msgs[it.i];
     if (!m || it.kind === 'none') continue;
     if (it.kind === 'urgent') alert(`${m.who}: ${it.title}`);
-    if (it.kind === 'appointment' || it.kind === 'task' || it.kind === 'urgent') saveTask(it.title, it.due, `Din WhatsApp, ${m.chat}, ${m.who}: «${m.text}»`);
+    if (it.kind === 'appointment' || it.kind === 'task' || it.kind === 'urgent') saveTask(it.title, it.due, `Din WhatsApp, ${m.chat}, ${m.who}: «${m.text}»${m.img ? ' (cu poză)' : ''}`);
     if (it.kind === 'site') {
       if (it.site && m.sites.includes(it.site)) addJob('site', sitePrompt({ ...m, sites: [it.site] }), { jid: m.jid, key: m.key, who: m.who, text: m.text });
       else saveTask(`Cerere site de la ${m.who}`, '', `Din WhatsApp, ${m.chat}: «${m.text}»`);
@@ -175,12 +196,12 @@ async function flush() {
   }
 }
 
-function codexJSON(prompt, schema) {
+function codexJSON(prompt, schema, imgs = []) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-codex-'));
   const sf = path.join(tmp, 's.json'), out = path.join(tmp, 'o.json');
   fs.writeFileSync(sf, JSON.stringify(schema));
   return new Promise((res, rej) => {
-    const ch = spawn(CODEX, ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--output-schema', sf, '-o', out, '-C', tmp, prompt], { stdio: 'ignore' });
+    const ch = spawn(CODEX, ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--output-schema', sf, '-o', out, '-C', tmp, ...imgs.flatMap((f) => ['-i', f]), '--', prompt], { stdio: 'ignore' });
     const t = setTimeout(() => ch.kill('SIGTERM'), 5 * 60 * 1000);
     ch.on('error', rej);
     ch.on('close', (code) => {
@@ -231,7 +252,7 @@ export async function route(req, res, url, me, { json, send }) {
       if (!j) return send(res, 200, { job: null });
       db.prepare("UPDATE jarvis_jobs SET status='running', updated=? WHERE id=?").run(Date.now(), j.id);
       const meta = JSON.parse(j.meta || '{}');
-      return send(res, 200, { job: { id: j.id, kind: j.kind, prompt: (meta.context || '') + j.prompt, model: meta.model || null, session: j.session, system: SYSTEM, schema: j.kind === 'site' ? SITE_SCHEMA : null } });
+      return send(res, 200, { job: { id: j.id, kind: j.kind, prompt: (meta.context || '') + j.prompt, model: meta.model || null, session: j.session, system: SYSTEM, schema: j.kind === 'site' ? SITE_SCHEMA : null, imgs: meta.imgs || [] } });
     }
     // Vlad's Google Calendar through Lumvi's own connection, so it works for Claude and Codex alike
     const cal = p.match(/^\/runner\/calendar(?:\/([\w-]+))?$/);
@@ -246,6 +267,27 @@ export async function route(req, res, url, me, { json, send }) {
         return send(res, 200, { id: ev.id, link: ev.htmlLink });
       } catch (e) { return send(res, e.status || 502, { error: e.message }); }
     }
+    const im = p.match(/^\/runner\/img\/([\w.-]+)$/);
+    if (im) {
+      const f = imgPath(im[1]);
+      if (!f || !fs.existsSync(f)) return send(res, 404, { error: 'Poza nu mai există' });
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      return res.end(fs.readFileSync(f));
+    }
+    if (p === '/runner/wa' && req.method === 'POST') {
+      const to = String(url.searchParams.get('to') || '').toLowerCase().trim(), text = String(url.searchParams.get('text') || '').slice(0, 4000);
+      const on = Object.entries(cfg.chats).filter(([, c]) => c.on);
+      const hit = on.filter(([, c]) => c.name.toLowerCase().includes(to));
+      if (!to || hit.length !== 1) return send(res, 400, { error: `Alege exact un chat bifat; există: ${on.map(([, c]) => c.name).join(', ') || 'niciunul'}` });
+      const type = String(req.headers['content-type'] || '').split(';')[0];
+      try {
+        const buf = IMG_TYPES[type] ? await rawBody(req, 15e6) : null;
+        if (!buf && !text) return send(res, 400, { error: 'text sau poză' });
+        if (!wa) throw new Error('WhatsApp e oprit pe server');
+        await wa.send(hit[0][0], text, null, buf && { buf, type });
+        return send(res, 200, { ok: true, to: hit[0][1].name });
+      } catch (e) { return send(res, e.status || 502, { error: e.message }); }
+    }
     if (p === '/runner/alert' && req.method === 'POST') { alert((await json(req)).text || 'Jarvis te caută'); return send(res, 200, { ok: true }); }
     const m = p.match(/^\/runner\/([\w-]+)$/);
     const j = m && row(db.prepare('SELECT * FROM jarvis_jobs WHERE id=?').get(m[1]));
@@ -255,6 +297,7 @@ export async function route(req, res, url, me, { json, send }) {
     if (b.done) {
       const status = b.done.error ? 'error' : 'done';
       db.prepare('UPDATE jarvis_jobs SET status=?, result=?, log=?, session=?, updated=? WHERE id=?').run(status, JSON.stringify(b.done), JSON.stringify(log), b.done.session || j.session, Date.now(), j.id);
+      dropImgs(j.meta.imgs);
       await finishJob(j, b.done);
     } else db.prepare('UPDATE jarvis_jobs SET log=?, updated=? WHERE id=?').run(JSON.stringify(log), Date.now(), j.id);
     wake('ui');
@@ -274,10 +317,12 @@ export async function route(req, res, url, me, { json, send }) {
     try { return send(res, 200, { code: await wa.pair(phone) }); } catch (e) { return send(res, 400, { error: e.message }); }
   }
   if (p === '/chat' && req.method === 'POST') {
-    const { text, runner, voice } = await json(req);
-    if (typeof text !== 'string' || !text.trim()) return send(res, 400, { error: 'Scrie ceva' });
+    const { text = '', runner, voice, imgs = [] } = await json(req);
+    if (typeof text !== 'string' || !Array.isArray(imgs) || imgs.length > 6 || (!text.trim() && !imgs.length)) return send(res, 400, { error: 'Scrie ceva' });
+    let ids;
+    try { ids = imgs.map((m) => saveImg(Buffer.from(String(m.data || ''), 'base64'), m.type)); } catch (e) { return send(res, e.status || 400, { error: e.message }); }
     const r = runner === 'server' || runner === 'laptop' ? runner : cfg.runner;
-    addJob('chat', text.slice(0, 20000), { voice: !!voice, model: cfg.brain || 'opus' }, r);
+    addJob('chat', (text.trim() || 'Uită-te la poze.').slice(0, 20000), { voice: !!voice, model: cfg.brain || 'opus', ...(ids.length && { imgs: ids }) }, r);
     wake('ui');
     return send(res, 200, state());
   }
@@ -305,7 +350,7 @@ export async function route(req, res, url, me, { json, send }) {
     return send(res, 200, state());
   }
   const jm = p.match(/^\/jobs\/([\w-]+)$/);
-  if (jm && req.method === 'DELETE') { db.prepare("UPDATE jarvis_jobs SET status='error', result=? WHERE id=? AND status='queued'").run(JSON.stringify({ error: 'Anulat' }), jm[1]); return send(res, 200, state()); }
+  if (jm && req.method === 'DELETE') { dropImgs(row(db.prepare("SELECT * FROM jarvis_jobs WHERE id=? AND status='queued'").get(jm[1]))?.meta.imgs); db.prepare("UPDATE jarvis_jobs SET status='error', result=? WHERE id=? AND status='queued'").run(JSON.stringify({ error: 'Anulat' }), jm[1]); return send(res, 200, state()); }
   if (p === '/alerts') {
     const since = +url.searchParams.get('since') || 0;
     const get = () => db.prepare('SELECT * FROM jarvis_alerts WHERE id>? AND acked=0 ORDER BY id').all(since);
@@ -317,6 +362,12 @@ export async function route(req, res, url, me, { json, send }) {
   const am = p.match(/^\/alerts\/(\d+)\/ack$/);
   if (am) { db.prepare('UPDATE jarvis_alerts SET acked=1 WHERE id=?').run(+am[1]); return send(res, 200, { ok: true }); }
   send(res, 404, { error: 'Nu există' });
+}
+
+async function rawBody(req, limit) {
+  const chunks = []; let n = 0;
+  for await (const c of req) { n += c.length; if (n > limit) throw Object.assign(new Error('Poza e prea mare'), { status: 413 }); chunks.push(c); }
+  return Buffer.concat(chunks);
 }
 
 export const _test = { onMessage, flush, setWa: (w) => { wa = w; }, cfg: () => cfg };

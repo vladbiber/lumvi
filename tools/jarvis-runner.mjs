@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Runs Jarvis jobs with this machine's Claude Code. Usage: JARVIS_URL=http://host/lumvi JARVIS_KEY=... node jarvis-runner.mjs laptop|server
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 
 const URL_ = (process.env.JARVIS_URL || '').replace(/\/$/, '');
 const KEY = process.env.JARVIS_KEY || '';
@@ -52,17 +54,35 @@ function stream(bin, args, onEvent) {
   });
 }
 
+// attached photos are fetched to a temp dir that lives only for this job
+async function fetchImgs(ids) {
+  if (!ids?.length) return { files: [], dir: null };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-img-'));
+  const files = [];
+  for (const id of ids) {
+    const r = await fetch(`${URL_}/api/jarvis/runner/img/${id}`, { headers: { 'x-jarvis-key': KEY } });
+    if (r.ok) { const f = path.join(dir, path.basename(id)); fs.writeFileSync(f, Buffer.from(await r.arrayBuffer())); files.push(f); }
+  }
+  return { files, dir };
+}
+
 async function run(job) {
+  const { files, dir } = await fetchImgs(job.imgs);
+  try { return await runWith(job, files); } finally { if (dir) fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+async function runWith(job, files) {
   stream.job = job.id;
   if (job.model === 'codex') {
     const prompt = job.session ? job.prompt : `${job.system}\n\n${job.prompt}`;
-    const flags = ['--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox'];
+    const flags = ['--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', ...files.flatMap((f) => ['-i', f]), '--'];
     const r = {};
     const { log, err } = await stream(CODEX, job.session ? ['exec', 'resume', ...flags, job.session, prompt] : ['exec', ...flags, prompt], (e) => codexEvent(e, r));
     const done = r.text && !r.error ? { text: r.text, structured: null, session: r.session } : { error: (r.error || err || 'Codex s-a oprit').slice(0, 1500), session: r.session };
     return { log, done };
   }
-  const args = ['-p', job.prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--append-system-prompt', job.system];
+  const prompt = files.length ? `${job.prompt}\n\nPoze atașate: ${files.join(' ')}` : job.prompt;
+  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--append-system-prompt', job.system];
   if (job.model) args.push('--model', job.model);
   if (job.session) args.push('--resume', job.session);
   if (job.schema) args.push('--json-schema', JSON.stringify(job.schema));

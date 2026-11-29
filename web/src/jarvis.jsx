@@ -7,6 +7,16 @@ import { Icon, Sheet } from './ui.jsx';
 const STYLES = [['sphere', 'Sferă'], ['hud', 'HUD'], ['blob', 'Undă']];
 const BRAINS = [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku'], ['codex', 'Codex']];
 const STATUS = { idle: 'Te ascult când vrei', listening: 'Ascult…', speaking: 'Vorbesc', thinking: 'Lucrez' };
+// phone photos are 4-12 MB; 2000px JPEG is plenty to read a list or a screenshot
+export async function shrink(file, max = 2000) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, max / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  const url = c.toDataURL('image/jpeg', 0.85);
+  return { url, type: 'image/jpeg', data: url.split(',')[1] };
+}
+
 const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch {} };
 
 export function Jarvis({ toast }) {
@@ -17,6 +27,7 @@ export function Jarvis({ toast }) {
   const [mode, setMode] = useState(() => store('jarvis.style') || 'sphere');
   const [heard, setHeard] = useState(null);
   const [voice, setVoice] = useState(null);
+  const [imgs, setImgs] = useState([]);
   const stopListen = useRef(null), stopSpeak = useRef(null), seen = useRef(null), voiceRef = useRef(null);
   voiceRef.current = voice;
 
@@ -51,8 +62,15 @@ export function Jarvis({ toast }) {
   if (st.error) return <div className="view"><div className="jx"><Orb mode={mode} state="idle" /><p className="jx-status">{st.error}</p></div></div>;
 
   const act = (p, b) => jarvisPost(p, b).then((s) => s.jobs && setSt(s)).catch((e) => toast(e.message));
-  const ask = (t, byVoice) => { if (t.trim()) act('/chat', { text: t, voice: !!byVoice }); };
+  const ask = (t, byVoice) => {
+    if (!t.trim() && !imgs.length) return;
+    act('/chat', { text: t, voice: !!byVoice, imgs: imgs.map(({ type, data }) => ({ type, data })) }); setImgs([]);
+  };
   const send = (e) => { e.preventDefault(); ask(text); setText(''); };
+  const attach = (e) => {
+    const fs = [...e.target.files].slice(0, 6 - imgs.length); e.target.value = '';
+    Promise.all(fs.map((f) => shrink(f))).then((a) => setImgs((x) => [...x, ...a])).catch(() => toast('Nu pot deschide poza'));
+  };
   const pick = (m) => { setMode(m); store('jarvis.style', m); };
   const mic = () => {
     if (voice === 'listening') { stopListen.current?.(); return; }
@@ -96,16 +114,18 @@ export function Jarvis({ toast }) {
         </div>
         <div className="jx-sub" aria-live="polite">
           {site && <p className="jx-ask">WhatsApp: {site.meta.who} cere «{site.meta.text}»</p>}
-          {cur && <><p className="jx-ask">{cur.prompt}</p>
+          {cur && <><p className="jx-ask">{cur.prompt}{cur.meta.imgs?.length ? ` · ${cur.meta.imgs.length} ${cur.meta.imgs.length === 1 ? 'poză' : 'poze'}` : ''}</p>
             {cur.status === 'done' && <p className="jx-ans">{cur.result.text}</p>}
             {cur.status === 'error' && <p className="jx-ans late">{cur.result?.error}</p>}</>}
           {!cur && !site && <p className="jx-ask">Spune-i sau scrie-i ce vrei să facă. Rulează Claude Code pe {st.runner === 'laptop' ? 'laptop' : 'miniserver'}.</p>}
         </div>
+        {imgs.length > 0 && <div className="jx-imgs">{imgs.map((m, i) => <button key={i} type="button" onClick={() => setImgs((x) => x.filter((_, k) => k !== i))} aria-label="Scoate poza"><img src={m.url} alt="" /></button>)}</div>}
         <form className="jx-compose" onSubmit={send}>
+          <label className="jx-att" aria-label="Atașează poze"><Icon n="image" /><input type="file" accept="image/*" multiple hidden onChange={attach} /></label>
           {canListen() && <button type="button" className={'jx-mic' + (voice ? ' on' : '')} onClick={mic} aria-label={voice ? 'Oprește' : 'Vorbește'}><Mic /></button>}
           <textarea rows={1} value={text} onChange={(e) => setText(e.target.value)} placeholder="Scrie-i lui Jarvis…" aria-label="Mesaj pentru Jarvis"
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) send(e); }} />
-          <button className="jx-send" aria-label="Trimite" disabled={!text.trim()}><Icon n="check" /></button>
+          <button className="jx-send" aria-label="Trimite" disabled={!text.trim() && !imgs.length}><Icon n="check" /></button>
         </form>
       </div>
       {hist && <Convs cur={st.conv} onOpen={(c) => { act('/convs/' + c, {}); setHist(false); }} onClose={() => setHist(false)} />}
@@ -140,7 +160,7 @@ function Convs({ cur, onOpen, onClose }) {
 
 function Job({ j }) {
   const r = j.result;
-  const ask = j.kind === 'chat' ? j.prompt : `WhatsApp: ${j.meta.who} cere «${j.meta.text}»`;
+  const ask = j.kind === 'chat' ? j.prompt + (j.meta.imgs?.length ? ` · ${j.meta.imgs.length} ${j.meta.imgs.length === 1 ? 'poză' : 'poze'}` : '') : `WhatsApp: ${j.meta.who} cere «${j.meta.text}»`;
   return (
     <>
       <div className={'j-msg ' + (j.kind === 'chat' ? 'me' : 'sys')}>{ask}</div>
@@ -170,7 +190,7 @@ function WhatsApp({ st, act, onClose }) {
         {st.wa.qr && <div className="field"><label>Sau: Conectează cu numărul de telefon</label>
           <div className="row"><input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="40712345678" inputMode="tel" aria-label="Număr de telefon" /><button className="btn ghost" onClick={pair} disabled={!phone}>Cere codul</button></div>
           {code && <p><b className="j-code">{code}</b></p>}</div>}
-        <p className="muted small">Jarvis citește doar chaturile bifate. Un model local de pe miniserver aruncă ce nu e programare, sarcină sau cerere; doar acelea ajung la Codex. Mesajele nu se salvează. Chaturile apar aici după primul mesaj primit.</p>
+        <p className="muted small">Jarvis citește doar chaturile bifate. Un model local de pe miniserver aruncă ce nu e programare, sarcină sau cerere; doar acelea ajung la Codex. Pozele ajung doar dacă au text dedesubt. Mesajele și pozele nu se salvează. Chaturile apar aici după primul mesaj primit.</p>
         {chats.map(([jid, c]) => <Chat key={jid} jid={jid} c={c} act={act} />)}
       </div>
     </Sheet>
