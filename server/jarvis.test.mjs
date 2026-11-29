@@ -69,6 +69,9 @@ test('HTTP: chat job through runner, session kept, alerts', async () => {
     assert.equal((await fetch(B + '/api/jarvis/runner/next')).status, 401, 'runner fără cheie');
     await call('/chat', vlad, { text: 'salut', runner: 'laptop' });
     const key = fs.readFileSync(path.join(data, 'jarvis-runner.key'), 'utf8');
+    const calRes = await fetch(B + '/api/jarvis/runner/calendar?from=x&to=y', { headers: { 'x-jarvis-key': key } });
+    assert.equal(calRes.status, 409, 'calendar fără Google conectat');
+    assert.match((await calRes.json()).error, /Lumvi/);
     const r = spawn(process.execPath, ['tools/jarvis-runner.mjs', 'laptop'], { env: { ...process.env, JARVIS_URL: B, JARVIS_KEY: key, CLAUDE_BIN: claude }, cwd: root, stdio: 'ignore' });
     try {
       let st;

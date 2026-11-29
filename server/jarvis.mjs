@@ -1,5 +1,6 @@
 // Jarvis: chat + jobs run by Claude Code on a chosen machine (runner), WhatsApp triage, phone alarms.
 import { spawn } from 'node:child_process';
+import * as gcal from './gcal.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -86,6 +87,7 @@ export function alert(text) {
 const SYSTEM = [
   'Ești Jarvis, asistentul personal al lui Vlad. Răspunzi în română, scurt și concret.',
   'Ai aceleași unelte și memorii ca în sesiunile lui obișnuite de Claude Code; folosește-le.',
+  'Calendarul lui Vlad (Google) îl folosești DOAR prin Lumvi, nu prin conectorul claude.ai: curl -s "$JARVIS_URL/api/jarvis/runner/calendar?from=2026-11-29T00:00:00%2B02:00&to=2026-11-30T00:00:00%2B02:00" -H "x-jarvis-key: $JARVIS_KEY" (listă); adaugi cu POST la aceeași adresă, -H "content-type: application/json" -d \'{"title":"...","due":"YYYY-MM-DDTHH:MM","end":"YYYY-MM-DDTHH:MM","where":"...","note":"..."}\' (ora României; due fără oră = toată ziua); PATCH/DELETE pe /calendar/<id>. Pune fiecare punct din program ca eveniment separat.',
   'Dacă trebuie să-l anunți urgent (îi sună telefonul): curl -s -X POST "$JARVIS_URL/api/jarvis/runner/alert" -H "x-jarvis-key: $JARVIS_KEY" -H "content-type: application/json" -d \'{"text":"..."}\'. Doar pentru lucruri chiar urgente.',
 ].join('\n');
 
@@ -230,6 +232,19 @@ export async function route(req, res, url, me, { json, send }) {
       db.prepare("UPDATE jarvis_jobs SET status='running', updated=? WHERE id=?").run(Date.now(), j.id);
       const meta = JSON.parse(j.meta || '{}');
       return send(res, 200, { job: { id: j.id, kind: j.kind, prompt: (meta.context || '') + j.prompt, model: meta.model || null, session: j.session, system: SYSTEM, schema: j.kind === 'site' ? SITE_SCHEMA : null } });
+    }
+    // Vlad's Google Calendar through Lumvi's own connection, so it works for Claude and Codex alike
+    const cal = p.match(/^\/runner\/calendar(?:\/([\w-]+))?$/);
+    if (cal) {
+      if (!gcal.connected(OWNER)) return send(res, 409, { error: 'Google Calendar nu e conectat în Lumvi (Setări → Google Calendar)' });
+      try {
+        if (req.method === 'GET') return send(res, 200, await gcal.listEvents(OWNER, url.searchParams.get('from'), url.searchParams.get('to')));
+        if (req.method === 'DELETE' && cal[1]) return send(res, 200, await gcal.delEvent(OWNER, cal[1]));
+        const b = await json(req);
+        if (!b.title || !/^\d{4}-\d\d-\d\d(T\d\d:\d\d)?$/.test(b.due || '')) return send(res, 400, { error: 'title și due (YYYY-MM-DD sau YYYY-MM-DDTHH:MM) obligatorii' });
+        const ev = cal[1] ? await gcal.editEvent(OWNER, cal[1], b) : await gcal.addEvent(OWNER, b);
+        return send(res, 200, { id: ev.id, link: ev.htmlLink });
+      } catch (e) { return send(res, e.status || 502, { error: e.message }); }
     }
     if (p === '/runner/alert' && req.method === 'POST') { alert((await json(req)).text || 'Jarvis te caută'); return send(res, 200, { ok: true }); }
     const m = p.match(/^\/runner\/([\w-]+)$/);

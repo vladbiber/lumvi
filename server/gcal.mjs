@@ -49,13 +49,14 @@ async function g(pid, method, url, body) {
 }
 
 // due: "YYYY-MM-DD" (all day) or "YYYY-MM-DDTHH:MM" (local Bucharest time)
-export function dueToEvent(due) {
+export function dueToEvent(due, end) {
   if (!due.includes('T')) {
     const d = new Date(due + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + 1);
     return { start: { date: due, dateTime: null }, end: { date: d.toISOString().slice(0, 10), dateTime: null } };
   }
   const d = new Date(due + ':00Z'); d.setUTCMinutes(d.getUTCMinutes() + 30);
-  return { start: { dateTime: due + ':00', timeZone: TZ, date: null }, end: { dateTime: d.toISOString().slice(0, 16) + ':00', timeZone: TZ, date: null } };
+  const to = end && end > due ? end : d.toISOString().slice(0, 16);
+  return { start: { dateTime: due + ':00', timeZone: TZ, date: null }, end: { dateTime: to + ':00', timeZone: TZ, date: null } };
 }
 export function eventToDue(ev) {
   if (ev.start?.date) return ev.start.date;
@@ -124,6 +125,17 @@ async function pullOne(pid, pulled) {
   }
 }
 
+export async function listEvents(pid, from, to) {
+  const q = new URLSearchParams({ timeMin: from, timeMax: to, singleEvents: 'true', orderBy: 'startTime', maxResults: '500' });
+  const { items = [] } = await g(pid, 'GET', `${API}?${q}`);
+  return items.filter((e) => !e.extendedProperties?.private?.lumvi)
+    .map((e) => ({ id: e.id, title: e.summary || '(fără titlu)', due: eventToDue(e), end: e.end?.dateTime ? eventToDue({ start: e.end }) : undefined, allDay: !!e.start?.date, where: e.location, link: e.htmlLink }));
+}
+const eventBody = (b) => ({ summary: b.title, ...(b.where ? { location: b.where } : {}), ...(b.note ? { description: b.note } : {}), ...(b.due ? dueToEvent(b.due, b.end) : {}) });
+export const addEvent = (pid, b) => g(pid, 'POST', API, eventBody(b));
+export const editEvent = (pid, id, b) => g(pid, 'PATCH', `${API}/${id}`, eventBody(b));
+export const delEvent = (pid, id) => g(pid, 'DELETE', `${API}/${id}`);
+
 export async function route(req, res, url, me, { json, send }) {
   const p = url.pathname;
   if (p === '/api/gcal/authurl') {
@@ -147,18 +159,14 @@ export async function route(req, res, url, me, { json, send }) {
   }
   if (!connected(me.id)) return send(res, 409, { error: 'Google neconectat' });
   if (p === '/api/gcal/events' && req.method === 'GET') {
-    const q = new URLSearchParams({ timeMin: url.searchParams.get('from'), timeMax: url.searchParams.get('to'), singleEvents: 'true', orderBy: 'startTime', maxResults: '500' });
-    const { items = [] } = await g(me.id, 'GET', `${API}?${q}`);
-    return send(res, 200, items.filter((e) => !e.extendedProperties?.private?.lumvi)
-      .map((e) => ({ id: e.id, title: e.summary || '(fără titlu)', due: eventToDue(e), allDay: !!e.start?.date, link: e.htmlLink })));
+    return send(res, 200, await listEvents(me.id, url.searchParams.get('from'), url.searchParams.get('to')));
   }
   const m = p.match(/^\/api\/gcal\/events(?:\/([\w-]+))?$/);
   if (m) {
-    if (req.method === 'DELETE' && m[1]) return send(res, 200, await g(me.id, 'DELETE', `${API}/${m[1]}`));
+    if (req.method === 'DELETE' && m[1]) return send(res, 200, await delEvent(me.id, m[1]));
     const b = await json(req);
-    const body = { summary: b.title, ...(b.due ? dueToEvent(b.due) : {}) };
-    if (req.method === 'POST') return send(res, 200, await g(me.id, 'POST', API, body));
-    if (req.method === 'PATCH' && m[1]) return send(res, 200, await g(me.id, 'PATCH', `${API}/${m[1]}`, body));
+    if (req.method === 'POST') return send(res, 200, await addEvent(me.id, b));
+    if (req.method === 'PATCH' && m[1]) return send(res, 200, await editEvent(me.id, m[1], b));
   }
   send(res, 404, { error: 'Nu există' });
 }
