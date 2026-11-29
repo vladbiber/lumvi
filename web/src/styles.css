@@ -428,3 +428,4 @@ code { font-size: 13px; background: var(--bg2); padding: 1px 6px; border-radius:
 .j-sites { flex-basis: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card2); }
 .j-qr { background: #fff; padding: 12px; border-radius: 12px; max-width: 280px; }
 @media (max-width: 760px) { .j-compose { bottom: 76px; } }
+.j-code { font-size: 28px; letter-spacing: 4px; }

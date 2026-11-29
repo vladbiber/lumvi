@@ -211,6 +211,12 @@ export async function route(req, res, url, me, { json, send }) {
     return send(res, 200, state());
   }
   if (p === '/qr') return send(res, 200, { svg: (await wa?.qrSvg()) || null });
+  if (p === '/pair' && req.method === 'POST') {
+    const phone = String((await json(req)).phone || '').replace(/\D/g, '');
+    if (phone.length < 8 || phone.length > 15) return send(res, 400, { error: 'Numărul cu prefixul țării, ex. 40712345678' });
+    if (!wa) return send(res, 400, { error: 'WhatsApp e oprit pe server' });
+    try { return send(res, 200, { code: await wa.pair(phone) }); } catch (e) { return send(res, 400, { error: e.message }); }
+  }
   if (p === '/chat' && req.method === 'POST') {
     const { text, runner } = await json(req);
     if (typeof text !== 'string' || !text.trim()) return send(res, 400, { error: 'Scrie ceva' });

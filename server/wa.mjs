@@ -55,6 +55,13 @@ export async function start({ dataDir, onMessage }) {
   });
 }
 
+// alternative to the QR: WhatsApp → Linked devices → Link with phone number instead
+export async function pair(phone) {
+  if (!sock || st === 'conectat') throw new Error(st === 'conectat' ? 'Deja conectat' : 'WhatsApp nu a pornit încă');
+  const c = await sock.requestPairingCode(phone);
+  return c.match(/.{1,4}/g).join('-');
+}
+
 export async function send(jid, body, quoted) {
   if (st !== 'conectat') throw new Error('WhatsApp neconectat');
   await sock.sendMessage(jid, { text: body }, quoted ? { quoted: { key: quoted, message: { conversation: '' } } } : {});

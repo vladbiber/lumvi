@@ -78,6 +78,8 @@ function Job({ j }) {
 
 function WhatsApp({ st, act, onClose }) {
   const [qr, setQr] = useState(null);
+  const [phone, setPhone] = useState(''), [code, setCode] = useState('');
+  const pair = () => jarvisPost('/pair', { phone }).then((r) => setCode(r.code)).catch((e) => setCode(e.message));
   useEffect(() => { if (st.wa.qr) jarvisGet('/qr').then((r) => setQr(r.svg)).catch(() => {}); else setQr(null); }, [st.wa.qr, st.wa.state]);
   const chats = Object.entries(st.chats).sort((a, b) => (b[1].on - a[1].on) || a[1].name.localeCompare(b[1].name));
   return (
@@ -85,6 +87,9 @@ function WhatsApp({ st, act, onClose }) {
       <div className="editor">
         <p className="small">Stare: <b>{st.wa.state}</b>{st.queued ? `, ${st.queued} mesaje așteaptă Codex` : ''}</p>
         {qr && <div className="field"><label>WhatsApp → Dispozitive conectate → Conectează un dispozitiv</label><div className="j-qr" dangerouslySetInnerHTML={{ __html: qr }} /></div>}
+        {st.wa.qr && <div className="field"><label>Sau: Conectează cu numărul de telefon</label>
+          <div className="row"><input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="40712345678" inputMode="tel" aria-label="Număr de telefon" /><button className="btn ghost" onClick={pair} disabled={!phone}>Cere codul</button></div>
+          {code && <p><b className="j-code">{code}</b></p>}</div>}
         <p className="muted small">Jarvis citește doar chaturile bifate. Un model local de pe miniserver aruncă ce nu e programare, sarcină sau cerere; doar acelea ajung la Codex. Mesajele nu se salvează. Chaturile apar aici după primul mesaj primit.</p>
         {chats.map(([jid, c]) => <Chat key={jid} jid={jid} c={c} act={act} />)}
       </div>
