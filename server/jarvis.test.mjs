@@ -118,3 +118,32 @@ test('HTTP: chat job through runner, session kept, alerts', async () => {
     assert.equal((await call('/alerts', vlad)).body.length, 0);
   } finally { srv.kill(); }
 });
+
+test('Plan 10k: Sunday 18:00 check-in, quarter target, once per week', () => {
+  const at = (s) => jarvis.checkIn(new Date(s));
+  assert.equal(at('2026-12-06T15:59Z').week, '2026-11-29', 'duminică 17:59 la București e încă săptămâna trecută');
+  const c = at('2026-12-06T16:00Z');
+  assert.equal(c.week, '2026-12-06');
+  assert.match(c.text, /trimestrul 1: O singură ofertă, până pe 28 februarie 2027\. Ținta: 5 abonamente\. Mai sunt 12 săptămâni\. Abia ai pornit/);
+  assert.match(at('2027-04-14T10:00Z').text, /trimestrul 2.*cam 7 abonamente/);
+  assert.equal(at('2028-12-10T17:00Z'), null, 'după plan nu mai întreabă');
+
+  const db = new DatabaseSync(':memory:');
+  jarvis.init({ db, upsert: () => {}, dataDir: dir });
+  const { planTick, kv } = jarvis._test;
+  const jobs = () => db.prepare("SELECT * FROM jarvis_jobs WHERE prompt LIKE 'Verificarea%'").all();
+  const alerts = () => db.prepare('SELECT * FROM jarvis_alerts').all().length;
+  kv('plan-week', '2026-11-29');
+  const conv = kv('conv'), a0 = alerts();
+  planTick(new Date('2026-12-06T17:00Z'));
+  planTick(new Date('2026-12-07T09:00Z'));
+  assert.equal(jobs().length, 1, 'o dată pe săptămână');
+  const j = jobs()[0];
+  assert.equal(j.status, 'done');
+  assert.equal(JSON.parse(j.meta).auto, true);
+  assert.match(JSON.parse(j.result).text, /Câți clienți/);
+  assert.notEqual(j.conv, conv, 'conversație nouă');
+  assert.equal(kv('conv'), j.conv);
+  assert.equal(alerts(), a0 + 1, 'îi sună telefonul');
+  assert.match(jarvis.chatContext(j.conv, 'opus', 'laptop').context, /Câți clienți/, 'răspunsul lui ajunge la Claude cu întrebarea');
+});

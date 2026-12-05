@@ -163,7 +163,7 @@ function Job({ j }) {
   const ask = j.kind === 'chat' ? j.prompt + (j.meta.imgs?.length ? ` · ${j.meta.imgs.length} ${j.meta.imgs.length === 1 ? 'poză' : 'poze'}` : '') : `WhatsApp: ${j.meta.who} cere «${j.meta.text}»`;
   return (
     <>
-      <div className={'j-msg ' + (j.kind === 'chat' ? 'me' : 'sys')}>{ask}</div>
+      <div className={'j-msg ' + (j.kind === 'chat' && !j.meta.auto ? 'me' : 'sys')}>{ask}</div>
       <div className="j-msg ai">
         {j.meta.model && <span className="muted small">{BRAINS.find(([k]) => k === j.meta.model)?.[1]} · {j.runner === 'laptop' ? 'laptop' : 'miniserver'}<br /></span>}
         {j.status === 'queued' && <span className="muted">Așteaptă {j.runner === 'laptop' ? 'laptopul' : 'miniserverul'}…</span>}

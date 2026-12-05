@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS jarvis_kv(k TEXT PRIMARY KEY, v TEXT);`);
   // a job left running by a restart will never report back
   db.prepare("UPDATE jarvis_jobs SET status='error', result=? WHERE status='running'").run(JSON.stringify({ error: 'Serverul a repornit în timpul lucrului' }));
   setInterval(() => flush().catch((e) => console.error('jarvis flush', e.message)), FLUSH_MS).unref();
+  const plan = () => { try { planTick(); } catch (e) { console.error('jarvis plan', e.message); } };
+  plan(); setInterval(plan, 10 * 60 * 1000).unref();
   if (process.env.JARVIS_WA === '1') import('./wa.mjs').then((m) => { wa = m; m.start({ dataDir, onMessage }); }).catch((e) => console.error('jarvis wa', e.message));
 }
 
@@ -96,6 +98,46 @@ export function addJob(kind, prompt, meta = {}, runner = cfg.runner) {
 export function alert(text) {
   db.prepare('INSERT INTO jarvis_alerts(text,created) VALUES(?,?)').run(String(text).slice(0, 500), Date.now());
   wake('alert');
+}
+
+// Plan 10k: [last day of quarter, name, subscriptions by then, gate]
+export const PLAN = [
+  ['2027-02-28', 'O singură ofertă', 5, '5 abonamente'],
+  ['2027-05-31', 'Canalul de vânzare', 10, '10 abonamente și 30% din oferte acceptate'],
+  ['2027-08-31', 'Primul om', 15, '15 abonamente'],
+  ['2027-11-30', 'Prețuri mai mari', 20, '20 abonamente, cam 5.000 € pe lună'],
+  ['2028-02-29', 'Alte orașe', 23, '3 clienți noi din alte orașe'],
+  ['2028-05-31', 'Seentown la agenții', 24, '5 agenții care plătesc (opțional)'],
+  ['2028-08-31', 'Al doilea om', 25, '25 abonamente'],
+  ['2028-11-30', '10.000 € pe lună', 30, '30 abonamente și 2 site-uri pe lună'],
+];
+const DAY = 864e5, utc = (s) => Date.parse(s + 'T00:00Z');
+const roDate = (s) => new Date(utc(s)).toLocaleDateString('ro-RO', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+// the latest Sunday 18:00 in Bucharest, so a check-in missed while the server slept still comes
+export function checkIn(now = new Date()) {
+  const [d, h] = now.toLocaleString('sv-SE', { timeZone: 'Europe/Bucharest' }).split(' ');
+  const t = utc(d), dow = new Date(t).getUTCDay();
+  const week = new Date(t - (dow || (+h.slice(0, 2) < 18 ? 7 : 0)) * DAY).toISOString().slice(0, 10);
+  const i = PLAN.findIndex(([until]) => until >= week);
+  if (i < 0) return null;
+  const [until, name, n, gate] = PLAN[i], [from, , n0] = PLAN[i - 1] || ['2026-11-30', '', 0];
+  const want = Math.round(n0 + (n - n0) * (utc(week) - utc(from)) / (utc(until) - utc(from)));
+  const left = Math.ceil((utc(until) - utc(week)) / DAY / 7);
+  return { week, text: `Plan 10k, trimestrul ${i + 1}: ${name}, până pe ${roDate(until)}. Ținta: ${gate}. Mai sunt ${left} săptămâni. ${want ? `Ca să fii în grafic ar trebui să ai acum cam ${want} abonamente.` : 'Abia ai pornit, primul abonament contează.'} Câți clienți îți plătesc acum abonament lunar? Spune-mi numărul și îți zic dacă ești în grafic.` };
+}
+
+function planTick(now = new Date()) {
+  const c = checkIn(now), last = kv('plan-week');
+  if (!c || last === c.week) return;
+  kv('plan-week', c.week);
+  if (!last) return; // first start: wait for the next Sunday
+  const conv = crypto.randomUUID(), t = Date.now();
+  kv('conv', conv);
+  db.prepare('INSERT INTO jarvis_jobs(id,kind,runner,status,prompt,meta,session,result,log,created,updated,conv) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run(crypto.randomUUID(), 'chat', cfg.runner, 'done', 'Verificarea de duminică, Plan 10k', JSON.stringify({ auto: true, model: cfg.brain || 'opus' }), null, JSON.stringify({ text: c.text }), '[]', t, t, conv);
+  alert('Plan 10k: câți clienți îți plătesc abonament?');
+  wake('ui');
 }
 
 const SYSTEM = [
@@ -370,4 +412,4 @@ async function rawBody(req, limit) {
   return Buffer.concat(chunks);
 }
 
-export const _test = { onMessage, flush, setWa: (w) => { wa = w; }, cfg: () => cfg };
+export const _test = { onMessage, flush, planTick, kv, setWa: (w) => { wa = w; }, cfg: () => cfg };
