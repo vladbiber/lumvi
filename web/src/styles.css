@@ -517,3 +517,10 @@ code { font-size: 13px; background: var(--bg2); padding: 1px 6px; border-radius:
 .more-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; padding-bottom: 16px; }
 .more-list button { display: flex; align-items: center; gap: 10px; padding: 16px; border-radius: 16px; background: var(--card); border: 1px solid var(--line); color: inherit; font: inherit; font-weight: 600; }
 .more-list button.on { border-color: var(--accent); color: var(--accent); }
+/* notes open as a tall writing page, not a small box */
+.sheet:has(> .ed-note) { width: min(880px, 100%); height: calc(100dvh - 40px); max-height: none; display: flex; flex-direction: column; }
+.ed-note { flex: 1; min-height: 0; }
+.ed-note .ed-body { flex: 1 1 auto; min-height: 12em; resize: none; border-color: transparent; background: none; padding: 6px 2px; font-size: 17px; line-height: 1.65; }
+.ed-note .ed-body:focus { border-color: transparent; }
+.ed-note .field { gap: 6px; }
+@media (max-width: 860px) { .sheet:has(> .ed-note) { height: calc(100dvh - 10px); max-height: none; } }

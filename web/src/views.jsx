@@ -61,7 +61,7 @@ export function Editor({ id, onClose }) {
   const del = () => { remove(id); onClose(); };
   return (
     <Sheet open onClose={onClose} title={it.kind === 'task' ? 'Sarcină' : 'Notiță'}>
-      <div className="editor">
+      <div className={'editor' + (it.kind === 'note' ? ' ed-note' : '')}>
         {it.kind === 'task' ? (
           <div className="ed-title-row"><Check done={it.done} onChange={(done) => up({ done })} label="Gata" />
             <input className="ed-title" value={it.title || ''} onChange={(e) => up({ title: e.target.value })} placeholder="Titlu" autoFocus /></div>
