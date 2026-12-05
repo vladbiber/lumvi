@@ -26,7 +26,7 @@ import kotlin.concurrent.thread
 
 object Jarvis {
     const val CALL = "jarvis_call"
-    const val BG = "jarvis_bg"
+    const val BG = "lumvi_bg"
     fun prefs(c: Context) = c.getSharedPreferences("jarvis", Context.MODE_PRIVATE)
 
     fun channels(c: Context) {
@@ -40,7 +40,12 @@ object Jarvis {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         nm.createNotificationChannel(call)
-        nm.createNotificationChannel(NotificationChannel(BG, "Jarvis ascultă", NotificationManager.IMPORTANCE_MIN))
+        // the old channel was named "Jarvis ascultă", which sounded like a live mic; it only waits for alerts
+        nm.deleteNotificationChannel("jarvis_bg")
+        nm.createNotificationChannel(NotificationChannel(BG, "Lumvi în fundal", NotificationManager.IMPORTANCE_MIN).apply {
+            setShowBadge(false)
+            lockscreenVisibility = Notification.VISIBILITY_SECRET
+        })
     }
 
     fun start(c: Context) {
@@ -85,7 +90,7 @@ class JarvisService : Service() {
 
     override fun onStartCommand(i: Intent?, flags: Int, startId: Int): Int {
         Jarvis.channels(this)
-        val n = Notification.Builder(this, Jarvis.BG).setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Jarvis ascultă").build()
+        val n = Notification.Builder(this, Jarvis.BG).setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Lumvi").setContentText("Pregătit pentru mementouri").build()
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) else startForeground(1, n)
         if (!running) { running = true; thread { loop() } }
         return START_STICKY

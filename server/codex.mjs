@@ -66,7 +66,7 @@ function start(owner, body) {
   const out = path.join(os.tmpdir(), `lumvi-codex-${id}.json`);
   const job = { id, owner, status: 'running', log: [hasRepo ? `Deschide proiectul ${project}` : 'Pornește Codex'], started: Date.now() };
   jobs.set(id, job);
-  const prompt = buildPrompt({ ...body, project, hasRepo, today: new Date().toISOString().slice(0, 10) });
+  const prompt = buildPrompt({ ...body, project, hasRepo, today: new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Bucharest' }) });
   const ch = spawn(BIN, ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--json', '--output-schema', schemaFile, '-o', out, '-C', cwd, prompt], { stdio: ['ignore', 'pipe', 'pipe'] });
   job.stop = () => ch.kill('SIGTERM');
   const kill = setTimeout(() => { job.log.push('A durat prea mult, l-am oprit'); ch.kill('SIGTERM'); }, TIMEOUT);

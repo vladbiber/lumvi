@@ -79,7 +79,9 @@ test('HTTP: chat job through runner, session kept, alerts', async () => {
     const calRes = await fetch(B + '/api/jarvis/runner/calendar?from=x&to=y', { headers: { 'x-jarvis-key': key } });
     assert.equal(calRes.status, 409, 'calendar fără Google conectat');
     assert.match((await calRes.json()).error, /Lumvi/);
-    const r = spawn(process.execPath, ['tools/jarvis-runner.mjs', 'laptop'], { env: { ...process.env, JARVIS_URL: B, JARVIS_KEY: key, CLAUDE_BIN: claude }, cwd: root, stdio: 'ignore' });
+    const runner = (n) => spawn(process.execPath, ['tools/jarvis-runner.mjs', n], { env: { ...process.env, JARVIS_URL: B, JARVIS_KEY: key, CLAUDE_BIN: claude }, cwd: root, stdio: 'ignore' });
+    const r = runner('laptop');
+    let srvR;
     try {
       let st;
       for (let i = 0; i < 60; i++) { st = (await call('/state', vlad)).body; if (st.jobs[0]?.status === 'done') break; await new Promise((x) => setTimeout(x, 200)); }
@@ -93,24 +95,36 @@ test('HTTP: chat job through runner, session kept, alerts', async () => {
       st = (await call('/new', vlad, {})).body;
       assert.notEqual(st.conv, first);
       assert.equal(st.jobs.filter((j) => j.kind === 'chat').length, 0, 'conversație nouă = ecran gol');
-      await call('/config', vlad, { runner: 'server' });
       await call('/convs/' + first, vlad, {});
-      await call('/chat', vlad, { text: 'pe server' });
+      await new Promise((x) => { r.once('exit', x); r.kill(); });
+      await new Promise((x) => setTimeout(x, 200));
+      await call('/chat', vlad, { text: 'pe server', runner: 'laptop' });
+      assert.equal((await call('/config', vlad, { runner: 'server' })).body.jobs.at(-1).runner, 'server', 'jobul în așteptare trece pe mașina aleasă');
       const conv = (await call('/convs/' + first, vlad)).body;
       assert.equal(conv.length, 3);
-      assert.equal(conv[2].session, null, 'alt calculator: sesiune nouă');
-      assert.match(conv[2].meta.context, /Vlad: salut\nJarvis: ok:salut/);
+      assert.equal(conv[2].runner, 'server');
+      srvR = runner('server');
+      for (let i = 0; i < 60; i++) { st = (await call('/state', vlad)).body; if (st.jobs.at(-1)?.status === 'done') break; await new Promise((x) => setTimeout(x, 200)); }
+      assert.match(st.jobs.at(-1).result.text, /^ok:Continuăm o conversație[^]*Vlad: salut\nJarvis: ok:salut[^]*pe server$/, 'alt calculator: primește istoria');
       const list = (await call('/convs', vlad)).body;
       assert.equal(list.length, 1);
       assert.equal(list[0].title, 'salut');
-      await call('/chat', vlad, { text: 'ce e aici', runner: 'laptop', imgs: [{ type: 'image/png', data: Buffer.from('png').toString('base64') }] });
+      await call('/chat', vlad, { text: 'ce e aici', runner: 'server', imgs: [{ type: 'image/png', data: Buffer.from('png').toString('base64') }, { type: 'application/pdf', name: 'oferta.pdf', data: Buffer.from('%PDF').toString('base64') }] });
       for (let i = 0; i < 60; i++) { st = (await call('/state', vlad)).body; if (st.jobs.at(-1)?.status === 'done') break; await new Promise((x) => setTimeout(x, 200)); }
-      assert.match(st.jobs.at(-1).result.text, /ce e aici\n\nPoze atașate: \S+\.png/);
+      assert.match(st.jobs.at(-1).result.text, /ce e aici\n\nFișiere atașate: \S+\.png \S+\.pdf/);
+      assert.deepEqual(st.jobs.at(-1).meta.names, ['', 'oferta.pdf']);
       assert.deepEqual(fs.readdirSync(path.join(data, 'jarvis-img')), [], 'poza din chat se șterge după răspuns');
       assert.equal((await call('/chat', vlad, { imgs: [{ type: 'text/html', data: 'eA==' }] })).status, 400, 'doar poze');
+      await fetch(B + '/api/sync', { method: 'POST', headers: { authorization: 'Bearer ' + vlad }, body: JSON.stringify({ items: [
+        { id: 'p1', kind: 'project', title: 'Plan 10k', updated: 1 }, { id: 't1', kind: 'task', title: 'Oferte', due: '2026-12-12', project: 'p1', updated: 1 },
+        { id: 't2', kind: 'task', title: 'Gata deja', done: true, updated: 1 }, { id: 't3', kind: 'task', title: 'Fără termen', updated: 1 }] }) });
+      const rk = { 'x-jarvis-key': key, 'content-type': 'application/json' };
+      await fetch(B + '/api/jarvis/runner/tasks', { method: 'POST', headers: rk, body: JSON.stringify({ title: 'Sună contabila', due: '2026-12-08' }) });
+      assert.deepEqual(await (await fetch(B + '/api/jarvis/runner/tasks', { headers: rk })).json(), [
+        { title: 'Sună contabila', due: '2026-12-08', project: null }, { title: 'Oferte', due: '2026-12-12', project: 'Plan 10k' }, { title: 'Fără termen', due: null, project: null }]);
       const w = await fetch(B + '/api/jarvis/runner/wa?to=tata&text=x', { method: 'POST', headers: { 'x-jarvis-key': key } });
       assert.equal(w.status, 400, 'nu trimite în chaturi nebifate');
-    } finally { r.kill(); }
+    } finally { r.kill(); srvR?.kill(); }
     await call('/alert', vlad, { text: 'sună-l' });
     const a = (await call('/alerts', vlad)).body;
     assert.equal(a[0].text, 'sună-l');
@@ -146,4 +160,21 @@ test('Plan 10k: Sunday 18:00 check-in, quarter target, once per week', () => {
   assert.equal(kv('conv'), j.conv);
   assert.equal(alerts(), a0 + 1, 'îi sună telefonul');
   assert.match(jarvis.chatContext(j.conv, 'opus', 'laptop').context, /Câți clienți/, 'răspunsul lui ajunge la Claude cu întrebarea');
+});
+
+test('stuck running jobs fail after 10 min, WhatsApp batch kept when Codex fails', async () => {
+  const db = new DatabaseSync(':memory:'), tasks = [];
+  jarvis.init({ db, upsert: (o, it) => tasks.push(it), dataDir: dir });
+  const now = Date.now(), ins = db.prepare("INSERT INTO jarvis_jobs(id,kind,runner,status,prompt,meta,log,created,updated) VALUES(?,'chat','laptop','running','x','{}','[]',?,?)");
+  ins.run('old', now, now - 11 * 60000); ins.run('fresh', now, now - 60000);
+  jarvis._test.reap(now);
+  const st = (id) => db.prepare('SELECT status FROM jarvis_jobs WHERE id=?').get(id).status;
+  assert.equal(st('old'), 'error'); assert.equal(st('fresh'), 'running');
+  fs.writeFileSync(codex, `#!${process.execPath}\nprocess.exit(1)`, { mode: 0o755 });
+  Object.assign(jarvis._test.cfg().chats, { 'tata@s': { name: 'Tata', on: true } });
+  await jarvis._test.onMessage({ jid: 'tata@s', chat: 'Tata', who: 'Tata', text: 'sună-mă mâine' });
+  await jarvis._test.flush();
+  assert.equal(tasks.length, 1);
+  assert.match(tasks[0].title, /necitit/);
+  assert.match(tasks[0].body, /sună-mă mâine/);
 });

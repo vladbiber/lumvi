@@ -40,7 +40,9 @@ function stream(bin, args, onEvent) {
     const ch = spawn(bin, args, { cwd: os.homedir(), env: { ...process.env, JARVIS_URL: URL_, JARVIS_KEY: KEY }, stdio: ['ignore', 'pipe', 'pipe'] });
     let buf = '', err = '';
     const pending = [];
-    const tick = setInterval(() => { if (pending.length && stream.job) api('/' + stream.job, { log: pending.splice(0) }).catch(() => {}); }, 3000);
+    let beat = Date.now();
+    // the server fails a job silent for 10 min, so beat once a minute even with no news
+    const tick = setInterval(() => { if (stream.job && (pending.length || Date.now() - beat > 60000)) { beat = Date.now(); api('/' + stream.job, { log: pending.splice(0) }).catch(() => {}); } }, 3000);
     ch.stdout.on('data', (d) => {
       buf += d; const lines = buf.split('\n'); buf = lines.pop();
       for (const l of lines) {
@@ -74,14 +76,15 @@ async function run(job) {
 async function runWith(job, files) {
   stream.job = job.id;
   if (job.model === 'codex') {
-    const prompt = job.session ? job.prompt : `${job.system}\n\n${job.prompt}`;
-    const flags = ['--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', ...files.flatMap((f) => ['-i', f]), '--'];
+    const pics = files.filter((f) => /\.(jpg|png|webp)$/.test(f)), docs = files.filter((f) => !pics.includes(f));
+    const prompt = `${job.session ? job.prompt : `${job.system}\n\n${job.prompt}`}${docs.length ? `\n\nFișiere atașate: ${docs.join(' ')}` : ''}`;
+    const flags = ['--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox', ...pics.flatMap((f) => ['-i', f]), '--'];
     const r = {};
     const { log, err } = await stream(CODEX, job.session ? ['exec', 'resume', ...flags, job.session, prompt] : ['exec', ...flags, prompt], (e) => codexEvent(e, r));
     const done = r.text && !r.error ? { text: r.text, structured: null, session: r.session } : { error: (r.error || err || 'Codex s-a oprit').slice(0, 1500), session: r.session };
     return { log, done };
   }
-  const prompt = files.length ? `${job.prompt}\n\nPoze atașate: ${files.join(' ')}` : job.prompt;
+  const prompt = files.length ? `${job.prompt}\n\nFișiere atașate: ${files.join(' ')}` : job.prompt;
   const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--append-system-prompt', job.system];
   if (job.model) args.push('--model', job.model);
   if (job.session) args.push('--resume', job.session);
@@ -101,7 +104,9 @@ async function loop() {
       const { job } = await api('/next');
       if (!job) continue;
       console.log(new Date().toISOString(), 'job', job.kind, job.id);
-      await api('/' + job.id, await run(job));
+      const out = await run(job);
+      // a lost final report would leave the job running until the server gives up on it
+      for (let i = 0; ; i++) { try { await api('/' + job.id, out); break; } catch (e) { if (i === 5) throw e; await new Promise((r) => setTimeout(r, 5000 * (i + 1))); } }
     } catch (e) {
       console.error('runner', e.message);
       await new Promise((r) => setTimeout(r, 10000));

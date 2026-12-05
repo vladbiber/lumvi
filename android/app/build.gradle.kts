@@ -11,8 +11,8 @@ android {
         applicationId = "ro.lumvi"
         minSdk = 28
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.5"
+        versionCode = 7
+        versionName = "1.6"
     }
 
     buildTypes {
@@ -31,7 +31,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
-val copyWeb by tasks.registering(Copy::class) {
+val copyWeb by tasks.registering(Sync::class) {
     from(rootProject.file("../web/dist"))
     into(layout.buildDirectory.dir("webassets/web"))
 }

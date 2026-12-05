@@ -5,6 +5,8 @@ import { Icon, Sheet, Toast } from './ui.jsx';
 import { Boards } from './board.jsx';
 import { Jarvis } from './jarvis.jsx';
 
+// phone tab bar: the rest sits under "Mai mult"
+const TABS = ['jarvis', 'today', 'tasks', 'notes'], TABS_NO_J = ['today', 'tasks', 'notes', 'cal'];
 const NAV = [['today', 'Azi', 'today'], ['notes', 'Notițe', 'notes'], ['tasks', 'Sarcini', 'tasks'], ['cal', 'Calendar', 'cal'], ['proj', 'Proiecte', 'proj'], ['board', 'Table', 'board'], ['clip', 'Clipboard', 'clip']];
 const isLoopback = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
 
@@ -112,15 +114,18 @@ function CatRow({ c }) {
 }
 
 function Shell() {
-  const [view, setView] = useState(() => { try { return sessionStorage.view || 'today'; } catch { return 'today'; } });
+  const [view, setView] = useState(() => { try { return sessionStorage.view || 'jarvis'; } catch { return 'jarvis'; } });
+  const [more, setMore] = useState(false);
   const [edit, setEdit] = useState(null);
   const [focusProj, setFocusProj] = useState(null);
   const [settings, setSettings] = useState(false);
   const [switcher, setSwitcher] = useState(false);
   const [msg, setMsg] = useState('');
-  const hasJarvis = useStore((s) => s.jarvis);
+  const profile = useStore((s) => s.profile), jx = useStore((s) => s.jarvis);
+  const hasJarvis = jx ?? (() => { try { return localStorage['jarvis.' + profile.id] === '1'; } catch { return false; } })();
   const nav = hasJarvis ? [['jarvis', 'Jarvis', 'spark'], ...NAV] : NAV;
-  const profile = useStore((s) => s.profile), online = useStore((s) => s.online), syncing = useStore((s) => s.syncing), pending = useStore((s) => s.outbox.length);
+  const cur = view === 'jarvis' && !hasJarvis ? 'today' : view, tabs = (hasJarvis ? TABS : TABS_NO_J).map((k) => nav.find(([x]) => x === k));
+  const online = useStore((s) => s.online), syncing = useStore((s) => s.syncing), pending = useStore((s) => s.outbox.length), syncErr = useStore((s) => s.syncErr);
   useTheme();
   const toast = (m) => { setMsg(m); setTimeout(() => setMsg(''), 2200); };
   const go = (v, projId) => { setView(v); try { sessionStorage.view = v; } catch {} if (projId) setFocusProj(projId); scrollTo(0, 0); };
@@ -132,13 +137,13 @@ function Shell() {
     gExchange(code, location.origin + '/').then(() => toast('Google Calendar conectat')).catch((e) => toast(e.message));
   }, []);
 
-  const V = { jarvis: Jarvis, today: Today, notes: Notes, tasks: Tasks, cal: Calendar, proj: Projects, board: Boards, clip: Clipboard }[view] || Today;
-  const status = !online ? 'Offline' : syncing || pending ? 'Se sincronizează' : 'Sincronizat';
+  const V = { jarvis: Jarvis, today: Today, notes: Notes, tasks: Tasks, cal: Calendar, proj: Projects, board: Boards, clip: Clipboard }[cur] || Today;
+  const status = !online ? 'Offline' : syncErr && !syncing ? 'Nu se sincronizează' : syncing || pending ? 'Se sincronizează' : 'Sincronizat';
   return (
     <div className="app">
       <aside className="side">
         <Logo />
-        <nav>{nav.map(([k, l, i]) => <button key={k} className={view === k ? 'on' : ''} onClick={() => go(k)}><Icon n={i} />{l}</button>)}</nav>
+        <nav>{nav.map(([k, l, i]) => <button key={k} className={cur === k ? 'on' : ''} onClick={() => go(k)}><Icon n={i} />{l}</button>)}</nav>
         <span className="grow" />
         <button className="side-set" onClick={() => setSettings(true)}><Icon n="gear" />Setări</button>
       </aside>
@@ -146,13 +151,20 @@ function Shell() {
         <div className="top">
           <span className="mobile-logo"><Logo /></span>
           <span className="grow" />
-          <button className={'sync ' + (online ? (syncing || pending ? 'busy' : 'ok') : 'off')} onClick={sync} title={status}><i />{status}</button>
+          <button className={'sync ' + (online && !(syncErr && !syncing) ? (syncing || pending ? 'busy' : 'ok') : 'off')} onClick={sync} title={syncErr ? `${status}: ${syncErr}. Apasă să reîncerci.` : status}><i />{status}</button>
           <button className="icon-btn mobile-only" onClick={() => setSettings(true)} aria-label="Setări"><Icon n="gear" /></button>
           <button className="avatar btn-av" style={av(profile)} onClick={() => setSwitcher(true)} aria-label={'Profil ' + profile.name}>{profile.name[0]}</button>
         </div>
         <V open={setEdit} go={go} toast={toast} focus={focusProj} setFocus={setFocusProj} />
       </div>
-      <nav className="tabbar">{nav.map(([k, l, i]) => <button key={k} className={view === k ? 'on' : ''} onClick={() => go(k)} aria-label={l}><Icon n={i} size={22} /><span>{l}</span></button>)}</nav>
+      <nav className="tabbar">
+        {tabs.map(([k, l, i]) => <button key={k} className={cur === k ? 'on' : ''} onClick={() => go(k)} aria-label={l}><Icon n={i} size={22} /><span>{l}</span></button>)}
+        <button className={tabs.some(([k]) => k === cur) ? '' : 'on'} onClick={() => setMore(true)} aria-label="Mai mult"><Icon n="more" size={22} /><span>Mai mult</span></button>
+      </nav>
+      {more && <Sheet open onClose={() => setMore(false)} title="Mai mult"><div className="more-list">
+        {nav.filter((n) => !tabs.includes(n)).map(([k, l, i]) => <button key={k} className={cur === k ? 'on' : ''} onClick={() => { setMore(false); go(k); }}><Icon n={i} size={22} />{l}</button>)}
+        <button onClick={() => { setMore(false); setSettings(true); }}><Icon n="gear" size={22} />Setări</button>
+      </div></Sheet>}
       {edit && <Editor id={edit} onClose={() => setEdit(null)} />}
       {settings && <Settings onClose={() => setSettings(false)} toast={toast} />}
       {switcher && <Sheet open onClose={() => setSwitcher(false)} title="Schimbă profilul"><Login onDone={() => setSwitcher(false)} /></Sheet>}

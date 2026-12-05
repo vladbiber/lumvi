@@ -115,6 +115,8 @@ async function pullOne(pid, pulled) {
       if (!row || row.deleted) continue;
       const it = JSON.parse(row.data);
       if ((it.gev || {})[pid] !== ev.id) continue;
+      // a Lumvi edit newer than the event (or still being mirrored) wins over the old Google copy
+      if (timers.has(lid) || row.updated > Date.parse(ev.updated)) continue;
       const me = row.owner === 'shared' ? pid : row.owner;
       if (ev.status === 'cancelled') { upsert(me, { ...it, due: null, updated: Date.now() }, { force: true }); continue; }
       const due = eventToDue(ev), title = (ev.summary || '').replace(/^✓ /, '');

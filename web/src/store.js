@@ -29,7 +29,7 @@ let S = {
   seq: 0,
   google: false,
   clips: [],
-  jarvis: false,
+  jarvis: null,          // null until the server says; App falls back to the per-profile cache
 };
 const subs = new Set();
 const emit = () => subs.forEach((f) => f());
@@ -112,7 +112,8 @@ export const hasToken = (pid) => !!S.tokens[pid];
 
 async function refreshMe() {
   try { const me = await api('/api/me'); set({ google: me.google }); } catch {}
-  try { await api('/api/jarvis/state'); set({ jarvis: true }); } catch { set({ jarvis: false }); }
+  try { await api('/api/jarvis/state'); set({ jarvis: true }); } catch { if (S.online) set({ jarvis: false }); }
+  if (S.jarvis != null && S.profile) try { localStorage['jarvis.' + S.profile.id] = S.jarvis ? '1' : '0'; } catch {}
 }
 
 // ---------- items ----------
@@ -155,16 +156,20 @@ export async function sync() {
   if (syncing || !S.profile || !S.tokens[S.profile.id]) return;
   if (!S.online && !(await findServer())) return;
   syncing = true; set({ syncing: true });
+  const pid = S.profile.id, same = () => S.profile?.id === pid;
   try {
-    const sent = S.outbox;
+    // 50 at a time, so a board full of photos can't push one request past the server limit
+    const sent = S.outbox.slice(0, 50);
     if (sent.length) {
       // an item moved to local is sent as a tombstone so the server copy disappears
       const payload = sent.map((id) => S.items[id]).filter(Boolean).map((it) => it.where === 'local' ? { id: it.id, kind: it.kind, deleted: true, updated: it.updated } : it);
       const { ok } = await api('/api/sync', { method: 'POST', body: { items: payload } });
+      if (!same()) return;
       if (ok.includes(false)) set({ seq: 0 }); // server had something newer: re-pull everything
       set({ outbox: S.outbox.filter((id) => !sent.includes(id) || S.items[id]?.updated > (payload.find((p) => p.id === id)?.updated || 0)) });
     }
     const { items: incoming, seq } = await api('/api/sync?since=' + S.seq);
+    if (!same()) return;
     const items = { ...S.items };
     for (const it of incoming) {
       const mine = items[it.id];
@@ -172,9 +177,10 @@ export async function sync() {
       if (S.outbox.includes(it.id) && mine && mine.updated > it.updated) continue;
       items[it.id] = { ...it, where: 'cloud' };
     }
-    set({ items, seq, online: true });
+    set({ items, seq, online: true, syncErr: null });
     await persist();
-  } catch (e) { console.warn('sync', e.message); }
+    if (S.outbox.some((id) => !sent.includes(id))) syncSoon();
+  } catch (e) { console.warn('sync', e.message); if (same() && S.online) set({ syncErr: e.message }); }
   finally { syncing = false; set({ syncing: false }); }
 }
 
@@ -207,6 +213,7 @@ export const codexStop = (id) => api('/api/codex/' + id, { method: 'DELETE' });
 
 export const jarvisGet = (p) => api('/api/jarvis' + p);
 export const jarvisPost = (p, body) => api('/api/jarvis' + p, { method: 'POST', body });
+export const jarvisDel = (p) => api('/api/jarvis' + p, { method: 'DELETE' });
 export async function jarvisTts(text) {
   const r = await fetch(S.server + '/api/jarvis/tts', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + S.tokens[S.profile.id] }, body: JSON.stringify({ text }) });
   if (!r.ok) throw new Error('tts ' + r.status);

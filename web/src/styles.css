@@ -473,3 +473,47 @@ code { font-size: 13px; background: var(--bg2); padding: 1px 6px; border-radius:
 .jx-conv:hover { border-color: var(--accent-soft); }
 .jx-conv.on { border-color: var(--accent); }
 .jx-convbar { position: sticky; top: 0; padding: 4px 0 12px; background: inherit; z-index: 1; }
+
+/* Jarvis as a normal chat */
+.jx-chat { background: linear-gradient(180deg, #13111f 0%, #09080f 100%); }
+.jc { position: relative; z-index: 2; flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 6px max(14px, calc((100% - 760px) / 2)) 12px; }
+.jc-me { align-self: flex-end; max-width: 82%; padding: 10px 14px; border-radius: 18px 18px 4px 18px; background: rgba(255,255,255,.1); color: #fff; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+.jc-heard { opacity: .7; font-style: italic; }
+.jc-files { display: block; margin-top: 6px; font-size: 12.5px; color: rgba(238,234,248,.6); }
+.jc-files::before { content: 'Atașat: '; }
+.jc-ai { color: #eeeaf8; line-height: 1.6; font-size: 15.5px; overflow-wrap: anywhere; }
+.jc-ai p, .jc-ai ul, .jc-ai ol, .jc-ai pre, .jc-table { margin: 0 0 10px; }
+.jc-ai ul, .jc-ai ol { padding-left: 22px; }
+.jc-ai li { margin: 3px 0; }
+.jc-ai a { color: #c8b5ff; text-decoration: underline; }
+.jc-ai code { font-family: ui-monospace, monospace; font-size: .9em; background: rgba(255,255,255,.08); padding: 1px 5px; border-radius: 6px; }
+.jc-ai pre { background: rgba(0,0,0,.35); border: 1px solid rgba(255,255,255,.08); border-radius: 12px; padding: 12px; overflow-x: auto; }
+.jc-ai pre code { background: none; padding: 0; }
+.jc-ai .late { color: #ff9db0; margin: 0; }
+.jc-h { font-weight: 700; color: #fff; }
+.jc-table { overflow-x: auto; }
+.jc-ai table { border-collapse: collapse; font-size: 14px; }
+.jc-ai th, .jc-ai td { border: 1px solid rgba(255,255,255,.12); padding: 6px 10px; text-align: left; }
+.jc-ai th { background: rgba(255,255,255,.06); }
+.jc-tools { display: flex; align-items: center; gap: 10px; font-size: 12px; color: rgba(238,234,248,.45); }
+.jc-tools button, .jc-wait button, .jc-retry { display: inline-flex; align-items: center; gap: 5px; padding: 5px 11px; border-radius: 999px; color: rgba(238,234,248,.8); background: rgba(255,255,255,.07); font-size: 12.5px; font-weight: 600; }
+.jc-tools button:hover, .jc-wait button:hover, .jc-retry:hover { color: #fff; background: rgba(255,255,255,.12); }
+.jc-retry { margin-left: 10px; }
+.jc-wait { display: flex; align-items: center; gap: 10px; margin: 0; color: rgba(238,234,248,.6); font-size: 14px; }
+.jc-dots { display: inline-flex; gap: 4px; }
+.jc-dots b { width: 6px; height: 6px; border-radius: 50%; background: var(--lime); animation: jc-dot 1.2s infinite; }
+.jc-dots b:nth-child(2) { animation-delay: .15s; }
+.jc-dots b:nth-child(3) { animation-delay: .3s; }
+@keyframes jc-dot { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+.jc-empty { margin: auto 0; text-align: center; padding: 20px 0; }
+.jc-hi { font-family: var(--display); font-size: clamp(26px, 4vw, 36px); color: #fff; margin: 0 0 6px; }
+.jc-empty .muted { color: rgba(238,234,248,.5); }
+.jc-sugg { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 18px; }
+.jc-sugg button { padding: 9px 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,.12); background: rgba(255,255,255,.05); color: rgba(238,234,248,.85); font-size: 13.5px; }
+.jc-sugg button:hover { background: rgba(255,255,255,.1); color: #fff; }
+.jc-site { align-self: center; font-size: 13px; color: rgba(238,234,248,.6); margin: 0; }
+.jx-doc { display: grid; place-items: center; width: 56px; height: 56px; padding: 4px; font-size: 10px; line-height: 1.2; color: #fff; background: rgba(255,255,255,.08); overflow: hidden; word-break: break-all; }
+@media (prefers-reduced-motion: reduce) { .jc-dots b { animation: none; opacity: .7; } }
+.more-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; padding-bottom: 16px; }
+.more-list button { display: flex; align-items: center; gap: 10px; padding: 16px; border-radius: 16px; background: var(--card); border: 1px solid var(--line); color: inherit; font: inherit; font-weight: 600; }
+.more-list button.on { border-color: var(--accent); color: var(--accent); }

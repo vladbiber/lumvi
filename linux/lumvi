@@ -1,6 +1,9 @@
 #!/bin/sh
 # Lumvi on Linux: local static server on :8791 (secure loopback origin, needed for Google OAuth + clipboard) + Chrome app window.
 WEB="$HOME/.local/share/lumvi/web"
+# already open: bring it to front instead of a second window
+PATH="$PATH:$HOME/.local/bin"
+command -v wlrctl >/dev/null && wlrctl toplevel focus title:Lumvi 2>/dev/null && exit 0
 if ! curl -s -m1 -o /dev/null http://127.0.0.1:8791/index.html; then
   setsid python3 -m http.server 8791 --bind 127.0.0.1 -d "$WEB" >/dev/null 2>&1 &
   sleep 0.4

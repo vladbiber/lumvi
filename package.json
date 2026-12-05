@@ -6,7 +6,7 @@
     "dev": "vite web",
     "build": "vite build web",
     "start": "node --no-warnings server/server.mjs",
-    "test": "node --test --no-warnings server/server.test.mjs server/jarvis.test.mjs web/src/util.test.mjs web/src/voice.test.mjs"
+    "test": "node --test --no-warnings server/server.test.mjs server/jarvis.test.mjs web/src/util.test.mjs web/src/voice.test.mjs web/src/md.test.mjs"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.7.0",
