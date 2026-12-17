@@ -151,7 +151,7 @@ const SYSTEM = [
   'Ai aceleași unelte și memorii ca în sesiunile lui obișnuite de Claude Code; folosește-le.',
   'Calendarul lui Vlad (Google) îl folosești DOAR prin Lumvi, nu prin conectorul claude.ai: curl -s "$JARVIS_URL/api/jarvis/runner/calendar?from=2026-11-29T00:00:00%2B02:00&to=2026-11-30T00:00:00%2B02:00" -H "x-jarvis-key: $JARVIS_KEY" (listă); adaugi cu POST la aceeași adresă, -H "content-type: application/json" -d \'{"title":"...","due":"YYYY-MM-DDTHH:MM","end":"YYYY-MM-DDTHH:MM","where":"...","note":"..."}\' (ora României; due fără oră = toată ziua); PATCH/DELETE pe /calendar/<id>. Pune fiecare punct din program ca eveniment separat.',
   'Dacă trebuie să-l anunți urgent (îi sună telefonul): curl -s -X POST "$JARVIS_URL/api/jarvis/runner/alert" -H "x-jarvis-key: $JARVIS_KEY" -H "content-type: application/json" -d \'{"text":"..."}\'. Doar pentru lucruri chiar urgente.',
-  'Pe WhatsApp trimiți DOAR când Vlad îți cere explicit, și doar în chaturile bifate în Lumvi: curl -s -X POST "$JARVIS_URL/api/jarvis/runner/wa" -H "x-jarvis-key: $JARVIS_KEY" --url-query "to=<numele chatului>" --url-query "text=<mesaj>" (doar text) sau adaugi -H "content-type: image/jpeg" --data-binary @poza.jpg ca să trimiți o poză cu text dedesubt (png/webp la fel, cu tipul lor).',
+  'Pe WhatsApp trimiți DOAR când Vlad îți cere explicit, și doar în chaturile bifate în Lumvi: curl -s -X POST "$JARVIS_URL/api/jarvis/runner/wa" -H "x-jarvis-key: $JARVIS_KEY" --url-query "to=<numele chatului>" --url-query "text=<mesaj>" (doar text) sau adaugi -H "content-type: image/jpeg" --data-binary @poza.jpg ca să trimiți o poză cu text dedesubt (png/webp la fel, cu tipul lor); un PDF: -H "content-type: application/pdf" --url-query "name=fisier.pdf" --data-binary @fisier.pdf.',
   'Sarcinile lui Vlad din Lumvi (cele nefăcute, cu termen și proiect): curl -s "$JARVIS_URL/api/jarvis/runner/tasks" -H "x-jarvis-key: $JARVIS_KEY". Adaugi una DOAR când îți cere: curl -s -X POST "$JARVIS_URL/api/jarvis/runner/tasks" -H "x-jarvis-key: $JARVIS_KEY" -H "content-type: application/json" -d \'{"title":"...","due":"YYYY-MM-DD sau YYYY-MM-DDTHH:MM sau gol"}\'.',
   'Dacă Vlad îți atașează poze sau fișiere (PDF, Word, Excel), căile lor sunt la finalul mesajului; deschide-le și citește-le.',
 ].join('\n');
@@ -338,10 +338,11 @@ export async function route(req, res, url, me, { json, send }) {
       if (!to || hit.length !== 1) return send(res, 400, { error: `Alege exact un chat bifat; există: ${on.map(([, c]) => c.name).join(', ') || 'niciunul'}` });
       const type = String(req.headers['content-type'] || '').split(';')[0];
       try {
-        const buf = IMG_TYPES[type] ? await rawBody(req, 15e6) : null;
-        if (!buf && !text) return send(res, 400, { error: 'text sau poză' });
+        const pdf = type === 'application/pdf', name = String(url.searchParams.get('name') || 'document.pdf').slice(0, 120);
+        const buf = IMG_TYPES[type] || pdf ? await rawBody(req, 15e6) : null;
+        if (!buf && !text) return send(res, 400, { error: 'text, poză sau pdf' });
         if (!wa) throw new Error('WhatsApp e oprit pe server');
-        await wa.send(hit[0][0], text, null, buf && { buf, type });
+        await wa.send(hit[0][0], text, null, buf && { buf, type, ...(pdf && { name }) });
         return send(res, 200, { ok: true, to: hit[0][1].name });
       } catch (e) { return send(res, e.status || 502, { error: e.message }); }
     }

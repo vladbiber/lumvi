@@ -66,5 +66,7 @@ export async function pair(phone) {
 
 export async function send(jid, body, quoted, img) {
   if (st !== 'conectat') throw new Error('WhatsApp neconectat');
-  await sock.sendMessage(jid, img ? { image: img.buf, mimetype: img.type, ...(body && { caption: body }) } : { text: body }, quoted ? { quoted: { key: quoted, message: { conversation: '' } } } : {});
+  const cap = body ? { caption: body } : {};
+  const msg = !img ? { text: body } : img.type === 'application/pdf' ? { document: img.buf, mimetype: img.type, fileName: img.name, ...cap } : { image: img.buf, mimetype: img.type, ...cap };
+  await sock.sendMessage(jid, msg, quoted ? { quoted: { key: quoted, message: { conversation: '' } } } : {});
 }
