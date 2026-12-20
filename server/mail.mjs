@@ -234,7 +234,7 @@ const subjectFor = (m, acc) => m.auto ? `Răspuns de la ${acc.business}` : /^re:
 const newMid = (acc) => `<${crypto.randomUUID()}@${acc.email.split('@')[1]}>`;
 
 // numbers, links and addresses in a text, in a comparable form
-const bits = (s) => (String(s).toLowerCase().match(/https?:\/\/\S+|www\.\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\b[\w-]+\.(?:ro|com|md|eu|net|org)\b\S*|\d+(?:[.,:]\d+)*/g) || []).map((x) => x.replace(/[.,;:!?)\]]+$/, ''));
+const bits = (s) => (String(s).toLowerCase().match(/https?:\/\/\S+|www\.\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|\b[\w-]+\.(?:ro|com|md|eu|net|org)\b\S*|\d+(?:[.,:]\d+)*/g) || []).map((x) => x.replace(/[.,;:!?)\]]+$/, '').replace(/^0?(\d{1,2}):00$/, '$1'));
 export const unknownBits = (text, known) => { const k = new Set(bits(known)); return [...new Set(bits(text))].filter((x) => !k.has(x)); };
 const RISKY = /reclama[tț]i|nemul[tț]umi|ramburs|banii [iî]napoi|retur|avocat|instan[tț]|judecat|anpc|protec[tț]ia consum|anaf|poli[tț]i|plângere|plangere|juridic|notificare legal|contract|gdpr|date personale|factur/i;
 

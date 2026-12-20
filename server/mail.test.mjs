@@ -304,6 +304,7 @@ test('text: quotes, html', () => {
   assert.equal(unquote('> doar citat'), '> doar citat');
   assert.equal(unhtml('<style>p{}</style><p>Bun&#259;</p><script>x</script><div>a&amp;b</div>'), 'Bună\na&b');
   assert.deepEqual(mail.unknownBits('Deschis 9-14, 900 lei, www.x.ro', 'program 9-14'), ['900', 'www.x.ro']);
+  assert.deepEqual(mail.unknownBits('De la 9:00 la 14:00, vineri 08:00, luni 9:30', 'program 9-14, vineri 8'), ['9:30']);
 });
 
 test('server killed in the middle of sending: the reply is not sent again', async () => {
