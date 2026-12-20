@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
@@ -20,6 +21,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONArray
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
@@ -27,6 +29,8 @@ import kotlin.concurrent.thread
 object Jarvis {
     const val CALL = "jarvis_call"
     const val BG = "lumvi_bg"
+    const val CLIENTS = "lumvi_clients"
+    const val LINK = "lumvi_link"
     fun prefs(c: Context) = c.getSharedPreferences("jarvis", Context.MODE_PRIVATE)
 
     fun channels(c: Context) {
@@ -46,6 +50,26 @@ object Jarvis {
             setShowBadge(false)
             lockscreenVisibility = Notification.VISIBILITY_SECRET
         })
+        nm.createNotificationChannel(NotificationChannel(CLIENTS, "Mesaje de la clienți", NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true) })
+        // silent, it can come at night
+        nm.createNotificationChannel(NotificationChannel(LINK, "Lumvi nu ajunge la server", NotificationManager.IMPORTANCE_LOW))
+    }
+
+    // last one that answered first; before 1.8 only that one was saved
+    fun servers(c: Context): List<String> {
+        val p = prefs(c); val last = p.getString("server", null)
+        val all = JSONArray(p.getString("servers", null) ?: "[]")
+        return (listOfNotNull(last) + (0 until all.length()).map { all.getString(it) }).distinct()
+    }
+
+    fun show(c: Context, channel: String, tag: String, id: Int, title: String, text: String, threadId: Long = 0) {
+        val open = Intent(c, MainActivity::class.java).putExtra("thread", threadId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val pi = PendingIntent.getActivity(c, threadId.toInt(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        c.getSystemService(NotificationManager::class.java).notify(tag, id, Notification.Builder(c, channel)
+            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
+            // own group: Android bundles loose ones with the service's, and a tap on the bundle loses the conversation
+            .setGroup("$tag$id").setContentIntent(pi).setAutoCancel(true).build())
     }
 
     fun start(c: Context) {
@@ -90,7 +114,7 @@ class JarvisService : Service() {
 
     override fun onStartCommand(i: Intent?, flags: Int, startId: Int): Int {
         Jarvis.channels(this)
-        val n = Notification.Builder(this, Jarvis.BG).setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Lumvi").setContentText("Pregătit pentru mementouri").build()
+        val n = Notification.Builder(this, Jarvis.BG).setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Lumvi").setContentText("Pregătit pentru mementouri și mesaje de la clienți").build()
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) else startForeground(1, n)
         if (!running) { running = true; thread { loop() } }
         return START_STICKY
@@ -100,25 +124,60 @@ class JarvisService : Service() {
 
     private fun loop() {
         val p = Jarvis.prefs(this)
+        val nm = getSystemService(NotificationManager::class.java)
+        var good = System.currentTimeMillis()
         while (running) {
-            val server = p.getString("server", null); val token = p.getString("token", null)
-            if (server == null || token == null) { stopSelf(); return }
+            val servers = Jarvis.servers(this); val token = p.getString("token", null)
+            if (servers.isEmpty() || token == null) { stopSelf(); return }
+            // the ping goes first so the token is not handed to whatever has that address on another network
+            val server = servers.firstOrNull { try { JSONObject(get("$it/api/ping", null, 8_000).second).optString("app") == "lumvi" } catch (_: Exception) { false } }
             try {
-                val since = p.getLong("since", 0)
-                val u = URL("$server/api/jarvis/alerts?wait=1&since=$since").openConnection() as HttpURLConnection
-                u.connectTimeout = 10_000; u.readTimeout = 70_000
-                u.setRequestProperty("authorization", "Bearer $token")
-                val code = u.responseCode
+                val code = if (server == null) 0 else poll(server, token)
                 if (code == 200) {
-                    val a = JSONArray(u.inputStream.bufferedReader().readText())
-                    for (k in 0 until a.length()) {
-                        val o = a.getJSONObject(k); val id = o.getLong("id")
-                        if (id > p.getLong("since", 0)) { Jarvis.ring(this, id, o.getString("text")); p.edit().putLong("since", id).apply() }
-                    }
-                } else Thread.sleep(if (code == 401) 300_000 else 30_000)
-                u.disconnect()
-            } catch (_: Exception) { Thread.sleep(15_000) }
+                    good = System.currentTimeMillis()
+                    nm.cancel("link", 0)
+                    continue
+                }
+                if (code == 401 && p.getString("token", null) == token)
+                    Jarvis.show(this, Jarvis.LINK, "link", 0, "Intră din nou în Lumvi", "Până intri, nu te pot anunța când scrie un client.")
+            } catch (_: Exception) {}
+            val online = getSystemService(ConnectivityManager::class.java).activeNetwork != null
+            if (server == null && online && System.currentTimeMillis() - good > 3_600_000) {
+                good = System.currentTimeMillis() + 6 * 3_600_000
+                Jarvis.show(this, Jarvis.LINK, "link", 0, "Lumvi nu ajunge la server de o oră", "Nu te pot anunța când scrie un client. Dacă nu ești acasă, pornește Tailscale.")
+            }
+            Thread.sleep(if (server == null) 20_000 else 30_000)
         }
+    }
+
+    private fun get(url: String, token: String?, read: Int): Pair<Int, String> {
+        val u = URL(url).openConnection() as HttpURLConnection
+        try {
+            u.connectTimeout = 8_000; u.readTimeout = read
+            if (token != null) u.setRequestProperty("authorization", "Bearer $token")
+            val code = u.responseCode
+            return code to if (code == 200) u.inputStream.bufferedReader().readText() else ""
+        } finally { u.disconnect() }
+    }
+
+    private fun poll(server: String, token: String): Int {
+        val p = Jarvis.prefs(this)
+        val (code, body) = get("$server/api/jarvis/alerts?wait=1&since=${p.getLong("since", 0)}&mail=${p.getLong("mail", -1)}", token, 70_000)
+        // logged out while waiting
+        if (code != 200 || p.getString("token", null) != token) return code
+        p.edit().putString("server", server).apply()
+        val o = JSONObject(body); val a = o.getJSONArray("alerts"); val m = o.getJSONObject("mail"); val list = m.getJSONArray("list")
+        for (k in 0 until a.length()) {
+            val x = a.getJSONObject(k); val id = x.getLong("id")
+            if (id > p.getLong("since", 0)) { Jarvis.ring(this, id, x.getString("text")); p.edit().putLong("since", id).apply() }
+        }
+        for (k in 0 until list.length()) {
+            val x = list.getJSONObject(k); val t = x.optLong("thread", 0)
+            Jarvis.show(this, Jarvis.CLIENTS, if (t > 0) "thread" else "account", (if (t > 0) t else x.getLong("id")).toInt(), x.getString("title"), x.getString("text"), t)
+        }
+        // saved after showing: a crash in between repeats a notification, it never loses one
+        p.edit().putLong("mail", m.getLong("cursor")).apply()
+        return code
     }
 }
 
@@ -140,5 +199,5 @@ class CallActivity : Activity() {
 }
 
 class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(c: Context, i: Intent) { if (i.action == Intent.ACTION_BOOT_COMPLETED) Jarvis.start(c) }
+    override fun onReceive(c: Context, i: Intent) { if (i.action == Intent.ACTION_BOOT_COMPLETED || i.action == Intent.ACTION_MY_PACKAGE_REPLACED) Jarvis.start(c) }
 }

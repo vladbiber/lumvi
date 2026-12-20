@@ -7,13 +7,18 @@ import { fileURLToPath } from 'node:url';
 import * as gcal from './gcal.mjs';
 import * as codex from './codex.mjs';
 import * as jarvis from './jarvis.mjs';
+import * as mail from './mail.mjs';
+import { hashPass, checkPass, weak, newClaim, sameCode, outside, SESSION_MS } from './access.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = +process.env.PORT || 8790;
 const DATA = process.env.LUMVI_DATA || path.join(ROOT, '..', 'data');
 const WEB = process.env.LUMVI_WEB || path.join(ROOT, '..', 'web', 'dist');
 const CLIP_TTL = 2 * 3600 * 1000;
+process.umask(0o077);
 fs.mkdirSync(DATA, { recursive: true });
+fs.chmodSync(DATA, 0o700);
+for (const f of fs.readdirSync(DATA)) if (f.startsWith('lumvi.db')) fs.chmodSync(path.join(DATA, f), 0o600);
 
 export const db = new DatabaseSync(path.join(DATA, 'lumvi.db'));
 db.exec(`
@@ -27,39 +32,62 @@ CREATE TABLE IF NOT EXISTS google(profile TEXT PRIMARY KEY, refresh TEXT, pulled
 `);
 for (const name of (process.env.LUMVI_PROFILES || 'Ana,Mihai').split(',').map((s) => s.trim()).filter(Boolean))
   db.prepare('INSERT OR IGNORE INTO profiles(id,name,pass) VALUES(?,?,NULL)').run(name.toLowerCase(), name);
+const columns = (t) => db.prepare(`SELECT name FROM pragma_table_info('${t}')`).all().map((c) => c.name);
+if (!columns('profiles').includes('strong')) db.exec('ALTER TABLE profiles ADD COLUMN strong INTEGER DEFAULT 0; ALTER TABLE profiles ADD COLUMN claim TEXT;');
+if (!columns('sessions').includes('used')) { db.exec('ALTER TABLE sessions ADD COLUMN used INTEGER'); db.prepare('UPDATE sessions SET used=?').run(Date.now()); }
+// a profile without a password opens only with its code, not for whoever comes first
+for (const p of db.prepare('SELECT * FROM profiles WHERE pass IS NULL').all()) {
+  const claim = p.claim || newClaim();
+  db.prepare('UPDATE profiles SET claim=? WHERE id=?').run(claim, p.id);
+  console.log(`${p.name} nu are parolă, cod pentru prima intrare: ${claim}`);
+}
 
 const nextSeq = () => (db.prepare('SELECT COALESCE(MAX(seq),0)+1 s FROM items').get().s);
 
-function hashPass(pw, salt = crypto.randomBytes(16).toString('hex')) {
-  return salt + ':' + crypto.scryptSync(pw, salt, 32).toString('hex');
-}
-function checkPass(pw, stored) {
-  const [salt, h] = stored.split(':');
-  return crypto.timingSafeEqual(Buffer.from(h, 'hex'), crypto.scryptSync(pw, salt, 32));
-}
-
 const fails = new Map();
-function login({ name, password }) {
-  const p = db.prepare('SELECT * FROM profiles WHERE name=?').get(String(name || ''));
-  if (!p || typeof password !== 'string' || password.length < 4) return { status: 400, body: { error: 'Parola trebuie să aibă minim 4 caractere' } };
-  const f = fails.get(p.id) || { n: 0, until: 0 };
+// five wrong tries lock the profile for a minute; ok() does the comparison
+function guess(id, ok) {
+  const f = fails.get(id) || { n: 0, until: 0 };
   if (f.until > Date.now()) return { status: 429, body: { error: 'Prea multe încercări, mai așteaptă un minut' } };
-  if (!p.pass) db.prepare('UPDATE profiles SET pass=? WHERE id=?').run(hashPass(password), p.id);
-  else if (!checkPass(password, p.pass)) {
-    f.n++; if (f.n >= 5) { f.until = Date.now() + 60000; f.n = 0; }
-    fails.set(p.id, f);
-    return { status: 401, body: { error: 'Parolă greșită' } };
+  if (ok()) { fails.delete(id); return null; }
+  f.n++; if (f.n >= 5) { f.until = Date.now() + 60000; f.n = 0; }
+  fails.set(id, f);
+  return { status: 401, body: { error: 'Parolă greșită' } };
+}
+function login({ name, password, code }) {
+  const p = db.prepare('SELECT * FROM profiles WHERE name=?').get(String(name || ''));
+  if (!p || typeof password !== 'string' || !password) return { status: 400, body: { error: 'Scrie parola' } };
+  if (!p.pass) {
+    const no = guess(p.id, () => sameCode(code, p.claim));
+    if (no) return no.status === 401 ? { status: 401, body: { error: 'Codul pentru prima intrare nu e bun' } } : no;
+    const w = weak(password, p.name); if (w) return { status: 400, body: { error: w } };
+    db.prepare('UPDATE profiles SET pass=?, strong=1, claim=NULL WHERE id=?').run(hashPass(password), p.id);
+  } else {
+    const no = guess(p.id, () => checkPass(password, p.pass)); if (no) return no;
+    db.prepare('UPDATE profiles SET strong=? WHERE id=?').run(weak(password, p.name) ? 0 : 1, p.id);
   }
-  fails.delete(p.id);
-  const token = crypto.randomBytes(32).toString('base64url');
-  db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(token, p.id, Date.now());
+  const token = crypto.randomBytes(32).toString('base64url'), now = Date.now();
+  db.prepare('DELETE FROM sessions WHERE used<?').run(now - SESSION_MS);
+  db.prepare('INSERT INTO sessions(token,profile,created,used) VALUES(?,?,?,?)').run(token, p.id, now, now);
   return { status: 200, body: { token, profile: { id: p.id, name: p.name } } };
 }
+// confirms the password, or changes it and logs out every other device
+function password(me, { old, next }) {
+  const p = db.prepare('SELECT * FROM profiles WHERE id=?').get(me.id);
+  const no = guess(p.id, () => typeof old === 'string' && checkPass(old, p.pass)); if (no) return { ...no, status: no.status === 401 ? 400 : no.status };
+  const w = weak(next ?? old, p.name);
+  if (w) return { status: 400, body: { error: w, need: 'next' } };
+  db.prepare('UPDATE profiles SET pass=?, strong=1 WHERE id=?').run(next ? hashPass(next) : p.pass, p.id);
+  if (next) db.prepare('DELETE FROM sessions WHERE profile=? AND token<>?').run(p.id, me.token);
+  return { status: 200, body: { ok: true } };
+}
 
+// the token is in the address only for images, which cannot send headers
 function auth(req, url) {
-  const t = (req.headers.authorization || '').replace(/^Bearer /, '') || url.searchParams.get('t');
+  const t = (req.headers.authorization || '').replace(/^Bearer /, '') || (/^\/api\/clips\/[\w-]+\/raw$/.test(url.pathname) && url.searchParams.get('t'));
   if (!t) return null;
-  const s = db.prepare('SELECT p.id,p.name FROM sessions s JOIN profiles p ON p.id=s.profile WHERE s.token=?').get(t);
+  const now = Date.now(), s = db.prepare('SELECT p.id,p.name,p.strong,s.token,s.used FROM sessions s JOIN profiles p ON p.id=s.profile WHERE s.token=? AND s.used>?').get(t, now - SESSION_MS);
+  if (s && now - s.used > 36e5) db.prepare('UPDATE sessions SET used=? WHERE token=?').run(now, t);
   return s || null;
 }
 
@@ -127,6 +155,7 @@ function send(res, status, body) {
 }
 
 async function route(req, res) {
+  if (outside(req)) return send(res, 403, { error: 'Lumvi merge doar acasă și prin Tailscale' });
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
   res.setHeader('access-control-allow-origin', '*');
@@ -143,7 +172,14 @@ async function route(req, res) {
   const me = auth(req, url);
   if (!me) return send(res, 401, { error: 'Neautentificat' });
 
-  if (p === '/api/me') return send(res, 200, { ...me, google: gcal.connected(me.id) });
+  if (p === '/api/me') return send(res, 200, { id: me.id, name: me.name, strong: !!me.strong, mail: mail.enabled() && me.id === process.env.JARVIS_OWNER, google: gcal.connected(me.id),
+    claims: db.prepare('SELECT name, claim FROM profiles WHERE pass IS NULL AND id<>?').all(process.env.JARVIS_OWNER || '') }); // never the owner's, it opens the mail
+  if (p === '/api/logout' && req.method === 'POST') {
+    const { others } = await json(req);
+    db.prepare(others ? 'DELETE FROM sessions WHERE profile=? AND token<>?' : 'DELETE FROM sessions WHERE profile=? AND token=?').run(me.id, me.token);
+    return send(res, 200, { ok: true });
+  }
+  if (p === '/api/password' && req.method === 'POST') { const r = password(me, await json(req)); return send(res, r.status, r.body); }
   if (p === '/api/sync' && req.method === 'GET') return send(res, 200, pullItems(me.id, +url.searchParams.get('since') || 0));
   if (p === '/api/sync' && req.method === 'POST') {
     const { items = [] } = await json(req);
@@ -177,6 +213,7 @@ async function route(req, res) {
     return send(res, 200, clipList(me.id));
   }
 
+  if (p.startsWith('/api/mail')) return mail.route(req, res, url, me, { json, send });
   if (p.startsWith('/api/jarvis')) return jarvis.route(req, res, url, me, { json, send });
   if (p.startsWith('/api/codex')) return codex.route(req, res, url, me, { json, send });
   if (p.startsWith('/api/gcal')) return gcal.route(req, res, url, me, { json, send });
@@ -186,6 +223,7 @@ async function route(req, res) {
 gcal.init({ db, upsert, dataDir: DATA });
 codex.init({ dataDir: DATA });
 jarvis.init({ db, upsert, dataDir: DATA });
+await mail.init({ db, wake: () => jarvis.wake('alert') });
 
 http.createServer((req, res) => route(req, res).catch((e) => {
   console.error(e);

@@ -69,7 +69,8 @@ test('HTTP: chat job through runner, session kept, alerts', async () => {
   const srv = spawn(process.execPath, ['server/server.mjs'], { env: { ...process.env, PORT, LUMVI_DATA: data, LUMVI_PROFILES: 'Vlad,Ana' }, cwd: root, stdio: 'ignore' });
   try {
     for (let i = 0; i < 50; i++) { try { await fetch(B + '/api/ping'); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
-    const tok = async (n) => (await (await fetch(B + '/api/login', { method: 'POST', body: JSON.stringify({ name: n, password: 'parola1' }) })).json()).token;
+    const codes = new DatabaseSync(path.join(data, 'lumvi.db')).prepare('SELECT claim FROM profiles WHERE name=?');
+    const tok = async (n) => (await (await fetch(B + '/api/login', { method: 'POST', body: JSON.stringify({ name: n, password: 'verde-unu-1', code: codes.get(n).claim }) })).json()).token;
     const vlad = await tok('Vlad'), ana = await tok('Ana');
     const call = (p, t, body) => fetch(B + '/api/jarvis' + p, { method: body ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + t }, body: body && JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json() }));
     assert.equal((await call('/state', ana)).status, 403, 'doar ownerul');
@@ -127,6 +128,7 @@ test('HTTP: chat job through runner, session kept, alerts', async () => {
     } finally { r.kill(); srvR?.kill(); }
     await call('/alert', vlad, { text: 'sună-l' });
     const a = (await call('/alerts', vlad)).body;
+    assert.deepEqual((await call('/alerts?mail=-1', vlad)).body, { alerts: a, mail: { cursor: 0, list: [] } });
     assert.equal(a[0].text, 'sună-l');
     await call(`/alerts/${a[0].id}/ack`, vlad, {});
     assert.equal((await call('/alerts', vlad)).body.length, 0);

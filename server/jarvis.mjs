@@ -1,6 +1,7 @@
 // Jarvis: chat + jobs run by Claude Code on a chosen machine (runner), WhatsApp triage, phone alarms.
 import { spawn } from 'node:child_process';
 import * as gcal from './gcal.mjs';
+import * as mail from './mail.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -52,7 +53,7 @@ CREATE TABLE IF NOT EXISTS jarvis_kv(k TEXT PRIMARY KEY, v TEXT);`);
 
 const saveCfg = () => fs.writeFileSync(cfgFile, JSON.stringify(cfg, null, 2), { mode: 0o600 });
 const kv = (k, v) => v === undefined ? db.prepare('SELECT v FROM jarvis_kv WHERE k=?').get(k)?.v : db.prepare('INSERT OR REPLACE INTO jarvis_kv VALUES(?,?)').run(k, v);
-const wake = (kind) => { for (const w of [...waiters]) if (w.kind === kind) { waiters.delete(w); w.resolve(); } };
+export const wake = (kind) => { for (const w of [...waiters]) if (w.kind === kind) { waiters.delete(w); w.resolve(); } };
 const wait = (kind, ms) => new Promise((resolve) => { const w = { kind, resolve }; waiters.add(w); setTimeout(() => { waiters.delete(w); resolve(); }, ms); });
 export function saveImg(buf, type, name = '') {
   const doc = String(name).split('.').pop().toLowerCase(), ext = IMG_TYPES[type] || (DOC_EXT.includes(doc) && doc);
@@ -421,11 +422,11 @@ export async function route(req, res, url, me, { json, send }) {
   const jm = p.match(/^\/jobs\/([\w-]+)$/);
   if (jm && req.method === 'DELETE') { dropImgs(row(db.prepare("SELECT * FROM jarvis_jobs WHERE id=? AND status='queued'").get(jm[1]))?.meta.imgs); db.prepare("UPDATE jarvis_jobs SET status='error', result=? WHERE id=? AND status='queued'").run(JSON.stringify({ error: 'Anulat' }), jm[1]); return send(res, 200, state()); }
   if (p === '/alerts') {
-    const since = +url.searchParams.get('since') || 0;
+    const since = +url.searchParams.get('since') || 0, at = url.searchParams.get('mail');
     const get = () => db.prepare('SELECT * FROM jarvis_alerts WHERE id>? AND acked=0 ORDER BY id').all(since);
-    let a = get();
-    if (!a.length && url.searchParams.get('wait')) { await wait('alert', 45000); a = get(); }
-    return send(res, 200, a);
+    let a = get(), m = at && mail.events(+at);
+    if (!a.length && !m?.list.length && !(+at < 0) && url.searchParams.get('wait')) { await wait('alert', 45000); a = get(); m = at && mail.events(+at); }
+    return send(res, 200, m ? { alerts: a, mail: m } : a);
   }
   if (p === '/alert' && req.method === 'POST') { alert((await json(req)).text || 'Test Jarvis'); return send(res, 200, { ok: true }); }
   const am = p.match(/^\/alerts\/(\d+)\/ack$/);

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { Orb } from './orb.jsx';
 import { canListen, listen, speak } from './voice.js';
-import { jarvisGet, jarvisPost, jarvisDel, jarvisTts, authInfo } from './store.js';
+import { jarvisGet, jarvisPost, jarvisDel, jarvisTts } from './store.js';
 import { blocks, inline } from './md.js';
 import { Icon, Sheet } from './ui.jsx';
 
@@ -49,8 +49,6 @@ export function Jarvis({ toast }) {
 
   useEffect(() => {
     let alive = true;
-    const { server, token } = authInfo();
-    try { window.LumviAndroid?.jarvis(server, token); } catch {}
     (async () => {
       let first = true;
       while (alive) {

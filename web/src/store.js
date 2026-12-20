@@ -30,6 +30,10 @@ let S = {
   google: false,
   clips: [],
   jarvis: null,          // null until the server says; App falls back to the per-profile cache
+  mail: null,            // same for Clienți
+  mailState: null,       // accounts, categories, how many wait for an answer
+  claims: [],            // profiles without a password and their first-login codes
+  openMail: 0,           // tapped notifications so far; the thread is in window.lumviThread
 };
 const subs = new Set();
 const emit = () => subs.forEach((f) => f());
@@ -52,13 +56,14 @@ export async function boot() {
   findServer();
   setInterval(() => sync(), 15000);
   setInterval(() => S.online && refreshClips(), 30000);
-  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && sync());
+  setInterval(() => document.visibilityState === 'visible' && refreshMail(), 20000);
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && (sync(), refreshMail()));
   window.addEventListener('online', () => findServer());
 }
 
 async function loadProfile(profile) {
   const d = (await kv.get('p:' + profile.id)) || { items: {}, outbox: [], seq: 0 };
-  set({ profile, items: d.items, outbox: d.outbox, seq: d.seq, clips: [], google: false });
+  set({ profile, items: d.items, outbox: d.outbox, seq: d.seq, clips: [], google: false, mail: null, mailState: null, claims: [] });
 }
 
 async function ping(url) {
@@ -84,14 +89,14 @@ async function api(path, opts = {}, raw) {
   }).catch((e) => { set({ online: false }); throw e; });
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && S.profile) { const tokens = { ...S.tokens }; delete tokens[S.profile.id]; set({ tokens }); persist(); }
-  if (!r.ok) throw new Error(j.error || 'Eroare ' + r.status);
+  if (!r.ok) throw Object.assign(new Error(j.error || 'Eroare ' + r.status), { need: j.need, status: r.status });
   return j;
 }
 
 export const fetchProfiles = async () => { const u = S.server || (await findServer()); if (!u) throw new Error('Serverul nu răspunde'); return (await fetch(u + '/api/profiles')).json(); };
 
-export async function login(profile, password) {
-  const r = await fetch(S.server + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: profile.name, password }) });
+export async function login(profile, password, code) {
+  const r = await fetch(S.server + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: profile.name, password, code }) });
   const j = await r.json();
   if (!r.ok) throw new Error(j.error);
   set({ tokens: { ...S.tokens, [j.profile.id]: j.token } });
@@ -105,13 +110,18 @@ export async function switchProfile(profile) {
   sync(); refreshClips(); refreshMe();
 }
 export async function logout() {
+  api('/api/logout', { method: 'POST', body: {} }).catch(() => {});
+  try { window.LumviAndroid?.stop(); } catch {}
   const tokens = { ...S.tokens }; delete tokens[S.profile.id];
   set({ tokens, profile: null }); await kv.set('settings', { servers: S.servers, tokens, profile: null });
 }
 export const hasToken = (pid) => !!S.tokens[pid];
 
 async function refreshMe() {
-  try { const me = await api('/api/me'); set({ google: me.google }); } catch {}
+  try { const me = await api('/api/me'); set({ google: me.google, mail: me.mail, claims: me.claims || [] }); localStorage['mail.' + S.profile.id] = me.mail ? '1' : '0'; } catch {}
+  // the phone service needs every address: home and Tailscale
+  if (S.mail) try { window.LumviAndroid?.watch(JSON.stringify(S.servers), authInfo().token); } catch {}
+  refreshMail();
   try { await api('/api/jarvis/state'); set({ jarvis: true }); } catch { if (S.online) set({ jarvis: false }); }
   if (S.jarvis != null && S.profile) try { localStorage['jarvis.' + S.profile.id] = S.jarvis ? '1' : '0'; } catch {}
 }
@@ -177,8 +187,10 @@ export async function sync() {
       if (S.outbox.includes(it.id) && mine && mine.updated > it.updated) continue;
       items[it.id] = { ...it, where: 'cloud' };
     }
+    // rewriting on every idle sync risked a kill mid-write, after which chromium drops the whole database
+    const changed = sent.length || seq !== S.seq;
     set({ items, seq, online: true, syncErr: null });
-    await persist();
+    if (changed) await persist();
     if (S.outbox.some((id) => !sent.includes(id))) syncSoon();
   } catch (e) { console.warn('sync', e.message); if (same() && S.online) set({ syncErr: e.message }); }
   finally { syncing = false; set({ syncing: false }); }
@@ -220,3 +232,16 @@ export async function jarvisTts(text) {
   return r.blob();
 }
 export const authInfo = () => ({ server: S.server, token: S.profile && S.tokens[S.profile.id] });
+
+export const logoutOthers = () => api('/api/logout', { method: 'POST', body: { others: true } });
+export const setPassword = (old, next) => api('/api/password', { method: 'POST', body: { old, next } });
+export const mailApi = (p, body, method = body ? 'POST' : 'GET') => api('/api/mail' + p, { method, body });
+export async function refreshMail() {
+  if (!S.mail || !S.online) return;
+  const pid = S.profile?.id;
+  try { const m = await mailApi('/state'); if (S.profile?.id === pid) set({ mailState: m }); }
+  catch (e) { if (e.need) set({ mailState: { need: e.need } }); }
+}
+export const setMailState = (mailState) => set({ mailState });
+// the Android app calls this when a client notification is tapped
+window.lumviMail = (thread) => { window.lumviThread = thread; set({ openMail: S.openMail + 1 }); };

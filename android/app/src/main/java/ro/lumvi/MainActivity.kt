@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -62,7 +63,16 @@ class MainActivity : Activity() {
         Jarvis.start(this)
         root.addView(web, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
+        if (bg() != Color.parseColor("#121116")) window.insetsController?.setSystemBarsAppearance(WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS)
         if (savedInstanceState != null) web.restoreState(savedInstanceState) else web.loadUrl("https://$HOST/index.html")
+    }
+
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); intent = i; openThread() }
+
+    // a tapped client notification; on a cold start the page is not there yet and onPageFinished calls again
+    private fun openThread() {
+        val t = intent.getLongExtra("thread", 0)
+        if (t > 0) web.evaluateJavascript("window.lumviMail?(lumviMail($t),1):0") { if (it == "1") intent.removeExtra("thread") }
     }
 
     private fun bg(): Int {
@@ -73,11 +83,11 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); web.saveState(outState) }
 
     private inner class Bridge {
-        // called by the Jarvis tab: remember where to listen and start the alarm service
+        // called at start for the owner's profile: remember where to listen and start the background service
         @JavascriptInterface
-        fun jarvis(server: String?, token: String?) {
-            if (server.isNullOrEmpty() || token.isNullOrEmpty()) return
-            Jarvis.prefs(this@MainActivity).edit().putString("server", server).putString("token", token).apply()
+        fun watch(servers: String?, token: String?) {
+            if (servers.isNullOrEmpty() || token.isNullOrEmpty()) return
+            Jarvis.prefs(this@MainActivity).edit().putString("servers", servers).putString("token", token).apply()
             runOnUiThread {
                 if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                     requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 2)
@@ -86,9 +96,31 @@ class MainActivity : Activity() {
                     Jarvis.prefs(this@MainActivity).edit().putBoolean("askedFsi", true).apply()
                     try { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:$packageName"))) } catch (_: ActivityNotFoundException) {}
                 }
+                nm.cancel("link", 0)
+                // in deep sleep Android delays the network of apps it saves battery on
+                if (!getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) && !Jarvis.prefs(this@MainActivity).getBoolean("askedBattery", false)) {
+                    Jarvis.prefs(this@MainActivity).edit().putBoolean("askedBattery", true).apply()
+                    try { startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) } catch (_: ActivityNotFoundException) {}
+                }
                 Jarvis.start(this@MainActivity)
             }
         }
+
+        @JavascriptInterface
+        fun stop() {
+            Jarvis.prefs(this@MainActivity).edit().remove("token").apply()
+            stopService(Intent(this@MainActivity, JarvisService::class.java))
+            getSystemService(android.app.NotificationManager::class.java).cancelAll()
+        }
+
+        @JavascriptInterface
+        fun muted(): Boolean {
+            val nm = getSystemService(android.app.NotificationManager::class.java)
+            return !nm.areNotificationsEnabled() || nm.getNotificationChannel(Jarvis.CLIENTS)?.importance == 0
+        }
+
+        @JavascriptInterface
+        fun unmute() = startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName))
 
         @JavascriptInterface fun listen() = runOnUiThread { busyRetry = true; startListen() }
         @JavascriptInterface fun stopListen() = runOnUiThread { rec?.stopListening() }
@@ -170,10 +202,12 @@ class MainActivity : Activity() {
         }
     }
 
-    override fun onDestroy() { gen++; rec?.destroy(); tts?.shutdown(); super.onDestroy() }
+    override fun onDestroy() { gen++; rec?.destroy(); tts?.shutdown(); web.destroy(); super.onDestroy() }
 
     // serve bundled web/dist from a secure https origin
     private inner class Client : WebViewClient() {
+        override fun onPageFinished(view: WebView, url: String) = openThread()
+
         override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
             val u = req.url
             if (u.host != HOST) return null
